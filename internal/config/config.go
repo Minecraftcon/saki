@@ -1,0 +1,78 @@
+package config
+
+import (
+	"os"
+	"strconv"
+)
+
+// Config holds runtime configuration for saki.
+type Config struct {
+	Target      string
+	Provider    string
+	Model       string
+	APIKey      string
+	BaseURL     string
+	Host        string
+	Port        int
+	MaxTurns    int
+	SystemPrompt string
+}
+
+// Default returns a Config populated from environment variables and sensible defaults.
+func Default() Config {
+	port := 8080
+	if p := os.Getenv("SAKI_PORT"); p != "" {
+		if v, err := strconv.Atoi(p); err == nil && v > 0 {
+			port = v
+		}
+	}
+
+	provider := envOr("SAKI_PROVIDER", "openai")
+	model := envOr("SAKI_MODEL", defaultModel(provider))
+	apiKey := envOr("SAKI_API_KEY", providerAPIKey(provider))
+	baseURL := envOr("SAKI_BASE_URL", "")
+
+	return Config{
+		Target:       envOr("SAKI_TARGET", "."),
+		Provider:     provider,
+		Model:        model,
+		APIKey:       apiKey,
+		BaseURL:      baseURL,
+		Host:         envOr("SAKI_HOST", "127.0.0.1"),
+		Port:         port,
+		MaxTurns:     20,
+		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target.",
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func defaultModel(provider string) string {
+	switch provider {
+	case "anthropic":
+		return "claude-sonnet-4-20250514"
+	case "gemini":
+		return "gemini-2.5-flash"
+	default:
+		return "gpt-4o-mini"
+	}
+}
+
+func providerAPIKey(provider string) string {
+	switch provider {
+	case "anthropic":
+		return os.Getenv("ANTHROPIC_API_KEY")
+	case "gemini":
+		if k := os.Getenv("GEMINI_API_KEY"); k != "" {
+			return k
+		}
+		return os.Getenv("GOOGLE_API_KEY")
+	default:
+		return os.Getenv("OPENAI_API_KEY")
+	}
+}
