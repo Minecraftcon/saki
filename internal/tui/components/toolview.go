@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-const (
-	mutedRed   = "\033[31m"
-	mutedGreen = "\033[32m"
-)
-
 type toolviewModule struct{}
 
 func (toolviewModule) Name() string { return "toolview" }
@@ -24,7 +19,7 @@ func init() { RegisterModule(toolviewModule{}) }
 
 // FormatToolCall returns a compact or verbose line for a tool invocation.
 func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
-	if name == "set_session_name" || name == "finish_response" {
+	if name == "set_session_name" || name == "finish_response" || name == "enter_edit_mode" {
 		return ""
 	}
 	if verbose {
@@ -62,7 +57,12 @@ func FormatToolResultThemed(name string, args json.RawMessage, result string, ve
 
 // FormatToolResultBlock renders a tool result with block-aligned diffs fitted to width.
 func FormatToolResultBlock(name string, args json.RawMessage, result string, verbose bool, t Theme, width int) string {
-	if name == "set_session_name" || name == "finish_response" {
+	return FormatToolResultView(name, args, result, verbose, false, t, width)
+}
+
+// FormatToolResultView renders a tool result in compact, expanded (Ctrl+O), or verbose (-v) mode.
+func FormatToolResultView(name string, args json.RawMessage, result string, verbose, expanded bool, t Theme, width int) string {
+	if name == "set_session_name" || name == "finish_response" || name == "enter_edit_mode" {
 		return ""
 	}
 	if verbose {
@@ -70,21 +70,21 @@ func FormatToolResultBlock(name string, args json.RawMessage, result string, ver
 		if len(preview) > 120 {
 			preview = preview[:120] + "..."
 		}
-		return fmt.Sprintf("%s  <- %s%s\n", Dim, preview, Reset)
+		return fmt.Sprintf("%s  <- %s%s\n", t.Dim, preview, Reset)
 	}
 	target := extractTarget(name, args)
 	switch name {
 	case "read_file":
 		if strings.HasPrefix(result, "non-text file") {
-			return fmt.Sprintf("  %s·%s Inspected %s%s%s\n", Dim, Reset, Dim, target, Reset)
+			return fmt.Sprintf("  %s·%s Inspected %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
 		}
 		if lr := extractLineRange(args); lr != "" {
-			return fmt.Sprintf("  %s·%s Read %s%s%s %s%s%s\n", Dim, Reset, Dim, target, Reset, Dim, lr, Reset)
+			return fmt.Sprintf("  %s·%s Read %s%s%s %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset, t.Dim, lr, Reset)
 		}
 		n := 1 + strings.Count(result, "\n")
-		return fmt.Sprintf("  %s·%s Read %s%s%s %sL1-%d%s\n", Dim, Reset, Dim, target, Reset, Dim, n, Reset)
+		return fmt.Sprintf("  %s·%s Read %s%s%s %sL1-%d%s\n", t.Dim, Reset, t.Dim, target, Reset, t.Dim, n, Reset)
 	case "write_file":
-		return fmt.Sprintf("  %s·%s Wrote %s%s%s\n", Dim, Reset, Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s Wrote %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
 	case "multi_replace_in_file":
 		if strings.HasPrefix(result, "error: ") {
 			return fmt.Sprintf("  %s× Edit failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
@@ -99,7 +99,7 @@ func FormatToolResultBlock(name string, args json.RawMessage, result string, ver
 			lines := strings.Split(diff, "\n")
 			const maxDiffLines = 20
 			omitted := 0
-			if !verbose && len(lines) > maxDiffLines {
+			if !verbose && !expanded && len(lines) > maxDiffLines {
 				omitted = len(lines) - maxDiffLines
 				lines = lines[:maxDiffLines]
 			}
@@ -109,6 +109,8 @@ func FormatToolResultBlock(name string, args json.RawMessage, result string, ver
 					sb.WriteString(fmt.Sprintf("  %s│%s %s%s%s\n", t.Dim, Reset, t.Dim, divider, Reset))
 					continue
 				}
+				line = strings.ReplaceAll(line, "\t", "    ")
+				line = strings.ReplaceAll(line, "\r", "")
 				rs := []rune(line)
 				if len(rs) > innerW {
 					line = string(rs[:innerW-1]) + "…"
@@ -134,29 +136,67 @@ func FormatToolResultBlock(name string, args json.RawMessage, result string, ver
 		sb.WriteString(fmt.Sprintf("  %s└%s\n", t.Dim, strings.Repeat("─", innerW+1)+Reset))
 		return sb.String()
 	case "list_dir":
-		return fmt.Sprintf("  %s·%s Listed %s%s%s\n", Dim, Reset, Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s Listed %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
 	case "run_command":
-		if strings.Contains(result, "\nerror: ") || strings.HasPrefix(result, "error: ") {
-			return fmt.Sprintf("  %s× Failed%s %s%s%s\n", mutedRed, Reset, Dim, target, Reset)
+		failed := strings.Contains(result, "\nerror: ") || strings.HasPrefix(result, "error: ")
+		if !expanded {
+			if failed {
+				return fmt.Sprintf("  %s× Failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
+			}
+			return fmt.Sprintf("  %s·%s Ran %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
 		}
-		return fmt.Sprintf("  %s·%s Ran %s%s%s\n", Dim, Reset, Dim, target, Reset)
+		innerW := width - 6
+		if innerW < 24 {
+			innerW = 24
+		}
+		headerTarget := clampRunes(target, innerW-7)
+		var sb strings.Builder
+		if failed {
+			sb.WriteString(fmt.Sprintf("  %s┌─%s %sFailed%s %s%s%s\n", t.Dim, Reset, t.Error, Reset, t.Dim, headerTarget, Reset))
+		} else {
+			sb.WriteString(fmt.Sprintf("  %s┌─%s Ran %s%s%s\n", t.Dim, Reset, t.Accent, headerTarget, Reset))
+		}
+		body := strings.TrimRight(result, "\n")
+		if body == "" {
+			sb.WriteString(fmt.Sprintf("  %s│%s %s(empty)%s\n", t.Dim, Reset, t.Dim, Reset))
+		} else {
+			lines := strings.Split(body, "\n")
+			const maxCmdLines = 20
+			if len(lines) > maxCmdLines {
+				omitted := len(lines) - maxCmdLines
+				sb.WriteString(fmt.Sprintf("  %s│%s %s… (%d earlier lines)%s\n", t.Dim, Reset, t.Dim, omitted, Reset))
+				lines = lines[len(lines)-maxCmdLines:]
+			}
+			for _, line := range lines {
+				line = strings.ReplaceAll(line, "\t", "    ")
+				line = strings.ReplaceAll(line, "\r", "")
+				clamped := clampANSI(line, innerW)
+				if strings.Contains(clamped, "\033[") {
+					sb.WriteString(fmt.Sprintf("  %s│%s %s%s\n", t.Dim, Reset, clamped, Reset))
+				} else {
+					sb.WriteString(fmt.Sprintf("  %s│%s %s\n", t.Dim, Reset, clamped))
+				}
+			}
+		}
+		sb.WriteString(fmt.Sprintf("  %s└%s\n", t.Dim, strings.Repeat("─", innerW+1)+Reset))
+		return sb.String()
 	case "http_request":
 		status := ""
 		if first, _, ok := strings.Cut(result, "\n"); ok && strings.HasPrefix(first, "HTTP ") {
 			status = " " + first
 		}
 		if strings.HasPrefix(result, "error: ") {
-			return fmt.Sprintf("  %s× Request failed%s %s%s%s\n", mutedRed, Reset, Dim, target, Reset)
+			return fmt.Sprintf("  %s× Request failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
 		}
-		return fmt.Sprintf("  %s·%s Requested %s%s%s%s%s\n", Dim, Reset, Dim, target, Reset, Dim, status+Reset)
+		return fmt.Sprintf("  %s·%s Requested %s%s%s%s%s\n", t.Dim, Reset, t.Dim, target, Reset, t.Dim, status+Reset)
 	default:
 		if strings.HasPrefix(result, "error: ") {
-			return fmt.Sprintf("  %s× %s%s %s%s%s\n", mutedRed, name, Reset, Dim, target, Reset)
+			return fmt.Sprintf("  %s× %s%s %s%s%s\n", t.Error, name, Reset, t.Dim, target, Reset)
 		}
 		if target != "" {
-			return fmt.Sprintf("  %s·%s %s %s%s%s\n", Dim, Reset, name, Dim, target, Reset)
+			return fmt.Sprintf("  %s·%s %s %s%s%s\n", t.Dim, Reset, name, t.Dim, target, Reset)
 		}
-		return fmt.Sprintf("  %s·%s %s\n", Dim, Reset, name)
+		return fmt.Sprintf("  %s·%s %s\n", t.Dim, Reset, name)
 	}
 }
 
@@ -192,6 +232,65 @@ func clampRunes(s string, max int) string {
 		return "…"
 	}
 	return string(rs[:max-1]) + "…"
+}
+
+// clampANSI truncates s to at most max visible runes without counting or
+// slicing inside ANSI CSI escape sequences (\033[...m).
+func clampANSI(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	rs := []rune(s)
+	var out strings.Builder
+	visible := 0
+	hasANSI := false
+	truncated := false
+	for i := 0; i < len(rs); i++ {
+		if rs[i] == '\033' && i+1 < len(rs) && rs[i+1] == '[' {
+			j := i + 2
+			for j < len(rs) && !((rs[j] >= 'A' && rs[j] <= 'Z') || (rs[j] >= 'a' && rs[j] <= 'z')) {
+				j++
+			}
+			if j < len(rs) {
+				hasANSI = true
+				out.WriteString(string(rs[i : j+1]))
+				i = j
+				continue
+			}
+		}
+		if visible >= max-1 {
+			// Check if there is any remaining visible rune.
+			remVisible := false
+			for k := i; k < len(rs); k++ {
+				if rs[k] == '\033' && k+1 < len(rs) && rs[k+1] == '[' {
+					j := k + 2
+					for j < len(rs) && !((rs[j] >= 'A' && rs[j] <= 'Z') || (rs[j] >= 'a' && rs[j] <= 'z')) {
+						j++
+					}
+					if j < len(rs) {
+						k = j
+						continue
+					}
+				}
+				remVisible = true
+				break
+			}
+			if remVisible && visible >= max-1 {
+				if max == 1 {
+					out.Reset()
+				}
+				out.WriteRune('…')
+				truncated = true
+				break
+			}
+		}
+		out.WriteRune(rs[i])
+		visible++
+	}
+	if truncated && hasANSI {
+		out.WriteString(Reset)
+	}
+	return out.String()
 }
 
 func extractTarget(name string, args json.RawMessage) string {

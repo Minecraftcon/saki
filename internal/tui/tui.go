@@ -77,9 +77,13 @@ type app struct {
 	streaming  bool
 	running    bool
 	runCancel  context.CancelFunc
-	toolCount  int
-	lastArgs   []byte
-	statusMsg  string
+	toolCount   int
+	lastArgs    []byte
+	pendingArgs map[string][]byte
+	lastW       int
+	lastH       int
+	statusMsg   string
+	activeGoal string
 	spinFrame  int
 	spinTick   int
 
@@ -91,6 +95,8 @@ type app struct {
 	cmdSel    int
 	ctrlCHint bool
 	escHint   bool
+	expanded  bool
+	pasting   bool
 }
 
 // Run starts the tcell v2 terminal UI with alternate screen buffer, mouse scrollback, and natural inline flow.
@@ -110,6 +116,7 @@ func Run(ctx context.Context, opts Options) error {
 	if name, ok := settingsVals["appearance.theme"].(string); ok && name != "" {
 		activeTheme = components.ThemeByName(name)
 	}
+	components.SetOverlayTheme(activeTheme)
 	if opts.Models == nil {
 		opts.Models = config.DefaultModels()
 	}
@@ -191,6 +198,7 @@ func Run(ctx context.Context, opts Options) error {
 			ap.streaming = false
 			ap.streamBuf.Reset()
 			ap.statusMsg = ""
+			ap.activeGoal = ""
 			ap.toolCount = 0
 			ap.draw()
 
@@ -200,6 +208,9 @@ func Run(ctx context.Context, opts Options) error {
 				sv.Screen.Sync()
 				ap.recompose()
 				ap.draw()
+
+			case *tcell.EventPaste:
+				ap.pasting = e.Start()
 
 			case *tcell.EventMouse:
 				btns := e.Buttons()
@@ -234,21 +245,41 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	case "assistant_delta":
 		ap.streaming = true
 		ap.streamBuf.WriteString(ev.Content)
+	case "mode":
+		if ev.Content == string(agent.ModeInspect) || ev.Content == string(agent.ModeDone) {
+			ap.activeGoal = ""
+		} else if ev.ToolResult != "" {
+			ap.activeGoal = ev.ToolResult
+		}
 	case "tool_batch":
 		ap.toolCount = ev.BatchSize
 		ap.statusMsg = fmt.Sprintf("Preparing toolcalls (%d)", ev.BatchSize)
 	case "tool_call":
 		if ev.ToolCall != nil {
 			ap.lastArgs = ev.ToolCall.Arguments
+			if ap.pendingArgs == nil {
+				ap.pendingArgs = make(map[string][]byte)
+			}
+			if ev.ToolCall.ID != "" {
+				ap.pendingArgs[ev.ToolCall.ID] = ev.ToolCall.Arguments
+			}
 		}
-		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" {
+		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" {
 			if ap.opts.Verbose {
 				ap.appendTranscript(ap.ui.ToolCall(ev.ToolName, ap.lastArgs, true))
 			}
 		}
 	case "tool_result":
-		ap.appendTranscript(components.FormatToolResultThemed(ev.ToolName, ap.lastArgs, ev.ToolResult, ap.opts.Verbose, ap.theme))
-		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ap.toolCount > 0 {
+		args := ap.lastArgs
+		if ev.ToolCall != nil && ev.ToolCall.ID != "" {
+			if a, ok := ap.pendingArgs[ev.ToolCall.ID]; ok {
+				args = a
+				delete(ap.pendingArgs, ev.ToolCall.ID)
+			}
+		}
+		w, _ := ap.sv.Screen.Size()
+		ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" && ap.toolCount > 0 {
 			ap.toolCount--
 		}
 		if ap.toolCount <= 0 {
@@ -276,10 +307,14 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 }
 
 func (ap *app) draw() {
-	w, _ := ap.sv.Screen.Size()
+	w, h := ap.sv.Screen.Size()
 	if w < 1 {
 		w = 80
 	}
+	if ap.lastW != 0 && (w != ap.lastW || h != ap.lastH) {
+		ap.recompose()
+	}
+	ap.lastW, ap.lastH = w, h
 
 	a := ap.opts.Agent
 	info := []string{
@@ -312,9 +347,21 @@ func (ap *app) draw() {
 	if ap.running {
 		label := ap.statusMsg
 		if label == "" {
-			label = playfulStatuses[(ap.spinTick/20)%len(playfulStatuses)]
+			if ap.activeGoal != "" {
+				label = ap.activeGoal
+			} else {
+				label = playfulStatuses[(ap.spinTick/20)%len(playfulStatuses)]
+			}
 		}
 		if ap.spinnerEnabled() {
+			maxLabel := w - 3
+			if maxLabel < 10 {
+				maxLabel = 10
+			}
+			rs := []rune(label)
+			if len(rs) > maxLabel {
+				label = string(rs[:maxLabel-1]) + "…"
+			}
 			promptRows = [][]components.StyledCell{
 				components.ParseANSILine(fmt.Sprintf("%s %s", ap.theme.Gradient(brailleFrames[ap.spinFrame%len(brailleFrames)]), ap.theme.Dim+label+reset), ap.sv.BaseStyle),
 			}
@@ -330,16 +377,28 @@ func (ap *app) draw() {
 		}
 		ap.sv.Screen.HideCursor()
 	} else {
-		// Build wrapped prompt rows and locate cursor
+		// Wrap prompt character-by-character so cursor coordinates always match exactly.
 		promptText := "> " + string(ap.buf)
-		innerRows := components.WrapStyledLines(promptText, w, ap.sv.BaseStyle)
-		if len(innerRows) == 0 {
-			innerRows = [][]components.StyledCell{nil}
+		var innerRows [][]components.StyledCell
+		var curLine []components.StyledCell
+		baseRunes := []rune(promptText)
+		for idx, r := range baseRunes {
+			if r == '\n' {
+				innerRows = append(innerRows, curLine)
+				curLine = nil
+				continue
+			}
+			st := ap.sv.BaseStyle
+			if idx < 2 {
+				st = st.Bold(true)
+			}
+			curLine = append(curLine, components.StyledCell{R: r, Style: st})
+			if len(curLine) >= w {
+				innerRows = append(innerRows, curLine)
+				curLine = nil
+			}
 		}
-		// Bold the leading "> "
-		for i := 0; i < 2 && i < len(innerRows[0]); i++ {
-			innerRows[0][i].Style = innerRows[0][i].Style.Bold(true)
-		}
+		innerRows = append(innerRows, curLine)
 
 		// Frame the prompt between two thin gradient horizontal rules
 		rule := components.ParseANSILine(ap.theme.Gradient(strings.Repeat("─", w)), ap.sv.BaseStyle)
@@ -348,8 +407,9 @@ func (ap *app) draw() {
 		promptRows = append(promptRows, innerRows...)
 		promptRows = append(promptRows, rule)
 
-		// Compute cursor row/col across newlines and wrapping (+1 for top rule)
+		// Compute cursor row/col across newlines and exact wrapping (+1 for top rule)
 		curRow = 1
+		curCol = 2
 		for i := 0; i < ap.cursor && i < len(ap.buf); i++ {
 			if ap.buf[i] == '\n' {
 				curRow++
@@ -405,6 +465,9 @@ func (ap *app) draw() {
 }
 
 func isCtrlC(e *tcell.EventKey) bool {
+	if e.Modifiers()&tcell.ModShift != 0 {
+		return false
+	}
 	if e.Key() == tcell.KeyCtrlC {
 		return true
 	}
@@ -439,6 +502,53 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 
 	case tcell.KeyPgDn:
 		ap.sv.ScrollDown(10)
+		return false
+
+	case tcell.KeyCtrlL:
+		ap.recompose()
+		ap.sv.Screen.Sync()
+		return false
+
+	case tcell.KeyCtrlO:
+		ap.expanded = !ap.expanded
+		ap.recompose()
+		ap.sv.Screen.Sync()
+		return false
+
+	case tcell.KeyHome:
+		ap.cursor = 0
+		return false
+
+	case tcell.KeyEnd:
+		ap.cursor = len(ap.buf)
+		return false
+
+	case tcell.KeyCtrlA:
+		ap.cursor = 0
+		return false
+
+	case tcell.KeyCtrlU:
+		ap.buf = ap.buf[ap.cursor:]
+		ap.cursor = 0
+		ap.cmdSel = 0
+		return false
+
+	case tcell.KeyCtrlK:
+		ap.buf = ap.buf[:ap.cursor]
+		ap.cmdSel = 0
+		return false
+
+	case tcell.KeyCtrlW:
+		i := ap.cursor
+		for i > 0 && ap.buf[i-1] == ' ' {
+			i--
+		}
+		for i > 0 && ap.buf[i-1] != ' ' && ap.buf[i-1] != '\n' {
+			i--
+		}
+		ap.buf = append(ap.buf[:i], ap.buf[ap.cursor:]...)
+		ap.cursor = i
+		ap.cmdSel = 0
 		return false
 
 	case tcell.KeyCtrlE:
@@ -552,7 +662,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		return false
 
 	case tcell.KeyEnter:
-		if e.Modifiers()&tcell.ModAlt != 0 {
+		if ap.pasting || e.Modifiers()&tcell.ModAlt != 0 {
 			ap.buf = append(ap.buf[:ap.cursor], append([]rune{'\n'}, ap.buf[ap.cursor:]...)...)
 			ap.cursor++
 			ap.cmdSel = 0
@@ -648,12 +758,15 @@ func (ap *app) handleSlash(cmd string) bool {
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
 		ap.applySettings()
 		ap.recompose()
+		ap.sv.Screen.Sync()
 	case "/models":
 		ap.pickModel()
 		ap.recompose()
+		ap.sv.Screen.Sync()
 	case "/provider":
 		ap.pickProvider()
 		ap.recompose()
+		ap.sv.Screen.Sync()
 	case "/sessions":
 		if ap.opts.Store == nil {
 			ap.appendTranscript(fmt.Sprintf("%ssession store unavailable%s\n\n", dim, reset))
@@ -681,6 +794,7 @@ func (ap *app) handleSlash(cmd string) bool {
 			ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, labels[idx], reset))
 			ap.replaySession(resumed)
 		}
+		ap.sv.Screen.Sync()
 	}
 	return false
 }
@@ -898,7 +1012,7 @@ func (ap *app) replaySession(sess *agent.Session) {
 					ap.appendTranscript(ap.ui.ToolCall(tc.Name, tc.Arguments, true))
 				}
 				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(components.FormatToolResultBlock(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.theme, w))
+				ap.appendTranscript(components.FormatToolResultView(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.expanded, ap.theme, w))
 			}
 		}
 	}
@@ -910,6 +1024,7 @@ func (ap *app) applySettings() {
 	}
 	if name, ok := ap.settingsVals["appearance.theme"].(string); ok && name != "" {
 		ap.theme = components.ThemeByName(name)
+		components.SetOverlayTheme(ap.theme)
 	}
 	if mt, ok := ap.settingsVals["agent.max_turns"].(string); ok {
 		if n, err := strconv.Atoi(mt); err == nil {
