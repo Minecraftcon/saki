@@ -28,7 +28,8 @@ func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 		return ""
 	}
 	if verbose {
-		return fmt.Sprintf("%s  -> %s(%s)%s\n", Dim, name, string(args), Reset)
+		flatArgs := strings.Join(strings.Fields(string(args)), " ")
+		return fmt.Sprintf("%s  -> %s(%s)%s\n", Dim, name, flatArgs, Reset)
 	}
 	target := extractTarget(name, args)
 	switch name {
@@ -177,6 +178,20 @@ func extractLineRange(args json.RawMessage) string {
 		return fmt.Sprintf("L1-%d", p.EndLine)
 	}
 	return ""
+}
+
+func clampRunes(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	rs := []rune(s)
+	if len(rs) <= max {
+		return s
+	}
+	if max <= 1 {
+		return "…"
+	}
+	return string(rs[:max-1]) + "…"
 }
 
 func extractTarget(name string, args json.RawMessage) string {

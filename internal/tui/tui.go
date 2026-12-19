@@ -647,10 +647,13 @@ func (ap *app) handleSlash(cmd string) bool {
 	case "/settings":
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
 		ap.applySettings()
+		ap.recompose()
 	case "/models":
 		ap.pickModel()
+		ap.recompose()
 	case "/provider":
 		ap.pickProvider()
+		ap.recompose()
 	case "/sessions":
 		if ap.opts.Store == nil {
 			ap.appendTranscript(fmt.Sprintf("%ssession store unavailable%s\n\n", dim, reset))
@@ -894,7 +897,8 @@ func (ap *app) replaySession(sess *agent.Session) {
 				if ap.opts.Verbose {
 					ap.appendTranscript(ap.ui.ToolCall(tc.Name, tc.Arguments, true))
 				}
-				ap.appendTranscript(components.FormatToolResultThemed(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.theme))
+				w, _ := ap.sv.Screen.Size()
+				ap.appendTranscript(components.FormatToolResultBlock(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.theme, w))
 			}
 		}
 	}
