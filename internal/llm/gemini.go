@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+func init() {
+	RegisterProvider("gemini", func(apiKey, baseURL string) Provider {
+		return NewGeminiProvider(apiKey, baseURL)
+	})
+}
+
 // GeminiProvider implements Provider for the Google Gemini REST API.
 type GeminiProvider struct {
 	apiKey  string

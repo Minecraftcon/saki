@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+func init() {
+	RegisterProvider("anthropic", func(apiKey, baseURL string) Provider {
+		return NewAnthropicProvider(apiKey, baseURL)
+	})
+}
+
 // AnthropicProvider implements Provider for the Anthropic Messages API.
 type AnthropicProvider struct {
 	apiKey  string

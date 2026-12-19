@@ -6,6 +6,19 @@ import (
 	"strings"
 )
 
+const mutedRed = "\033[31m"
+
+type toolviewModule struct{}
+
+func (toolviewModule) Name() string { return "toolview" }
+func (toolviewModule) Settings() []SettingItem {
+	return []SettingItem{
+		{Key: "tools.verbose", Label: "Verbose tool calls", Category: "Tools", Kind: SettingBool, Default: false},
+	}
+}
+
+func init() { RegisterModule(toolviewModule{}) }
+
 // FormatToolCall returns a compact or verbose line for a tool invocation.
 func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 	if name == "set_session_name" || name == "finish_response" {
@@ -17,17 +30,17 @@ func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 	target := extractTarget(name, args)
 	switch name {
 	case "read_file":
-		return fmt.Sprintf("%s  Reading %s%s\n", Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s %sReading%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "write_file":
-		return fmt.Sprintf("%s  Writing %s%s\n", Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s %sWriting%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "list_dir":
-		return fmt.Sprintf("%s  Listing %s%s\n", Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s %sListing%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "run_command":
-		return fmt.Sprintf("%s  Running %s%s\n", Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s %sRunning%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "http_request":
-		return fmt.Sprintf("%s  Requesting %s%s\n", Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s %sRequesting%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	default:
-		return fmt.Sprintf("%s  %s %s%s\n", Dim, name, target, Reset)
+		return fmt.Sprintf("  %s·%s %s%s%s %s%s%s\n", Dim, Reset, Bold, name, Reset, Dim, target, Reset)
 	}
 }
 
@@ -47,20 +60,39 @@ func FormatToolResult(name string, args json.RawMessage, result string, verbose 
 	switch name {
 	case "read_file":
 		if strings.HasPrefix(result, "non-text file") {
-			return fmt.Sprintf("%s  Inspected %s%s\n", Dim, target, Reset)
+			return fmt.Sprintf("  %s·%s Inspected %s%s%s\n", Dim, Reset, Dim, target, Reset)
 		}
 		if lr := extractLineRange(args); lr != "" {
-			return fmt.Sprintf("%s  Read %s %s%s\n", Dim, target, lr, Reset)
+			return fmt.Sprintf("  %s·%s Read %s%s%s %s%s%s\n", Dim, Reset, Dim, target, Reset, Dim, lr, Reset)
 		}
-		return fmt.Sprintf("%s  Read %s%s\n", Dim, target, Reset)
+		n := 1 + strings.Count(result, "\n")
+		return fmt.Sprintf("  %s·%s Read %s%s%s %sL1-%d%s\n", Dim, Reset, Dim, target, Reset, Dim, n, Reset)
 	case "write_file":
-		return fmt.Sprintf("%s  Wrote %s%s\n", Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s Wrote %s%s%s\n", Dim, Reset, Dim, target, Reset)
 	case "list_dir":
-		return fmt.Sprintf("%s  Listed %s%s\n", Dim, target, Reset)
+		return fmt.Sprintf("  %s·%s Listed %s%s%s\n", Dim, Reset, Dim, target, Reset)
 	case "run_command":
-		return fmt.Sprintf("%s  Ran %s%s\n", Dim, target, Reset)
+		if strings.Contains(result, "\nerror: ") || strings.HasPrefix(result, "error: ") {
+			return fmt.Sprintf("  %s× Failed%s %s%s%s\n", mutedRed, Reset, Dim, target, Reset)
+		}
+		return fmt.Sprintf("  %s·%s Ran %s%s%s\n", Dim, Reset, Dim, target, Reset)
+	case "http_request":
+		status := ""
+		if first, _, ok := strings.Cut(result, "\n"); ok && strings.HasPrefix(first, "HTTP ") {
+			status = " " + first
+		}
+		if strings.HasPrefix(result, "error: ") {
+			return fmt.Sprintf("  %s× Request failed%s %s%s%s\n", mutedRed, Reset, Dim, target, Reset)
+		}
+		return fmt.Sprintf("  %s·%s Requested %s%s%s%s%s\n", Dim, Reset, Dim, target, Reset, Dim, status+Reset)
 	default:
-		return ""
+		if strings.HasPrefix(result, "error: ") {
+			return fmt.Sprintf("  %s× %s%s %s%s%s\n", mutedRed, name, Reset, Dim, target, Reset)
+		}
+		if target != "" {
+			return fmt.Sprintf("  %s·%s %s %s%s%s\n", Dim, Reset, name, Dim, target, Reset)
+		}
+		return fmt.Sprintf("  %s·%s %s\n", Dim, Reset, name)
 	}
 }
 
@@ -91,8 +123,9 @@ func extractTarget(name string, args json.RawMessage) string {
 	}
 	for _, key := range []string{"path", "command", "url"} {
 		if v, ok := m[key].(string); ok && v != "" {
-			if len(v) > 48 {
-				return v[:48] + "..."
+			v = strings.Join(strings.Fields(v), " ")
+			if len(v) > 72 {
+				return v[:72] + "..."
 			}
 			return v
 		}

@@ -7,16 +7,31 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
 
-// CustomProvider stores user-added OpenAI-compatible provider credentials.
+// CustomProvider stores user-added OpenAI- or Anthropic-compatible provider credentials.
 type CustomProvider struct {
 	Name    string `json:"name"`
+	Kind    string `json:"kind,omitempty"` // "openai" (default) or "anthropic"
 	BaseURL string `json:"base_url"`
 	APIKey  string `json:"api_key"`
+}
+
+var envBraceRe = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// ExpandEnvVars resolves {VAR_NAME} placeholders using os.Getenv.
+func ExpandEnvVars(s string) string {
+	return envBraceRe.ReplaceAllStringFunc(s, func(m string) string {
+		name := m[1 : len(m)-1]
+		if v := os.Getenv(name); v != "" {
+			return v
+		}
+		return m
+	})
 }
 
 // LoadProviders reads ~/.config/saki/providers.json.
@@ -91,7 +106,7 @@ func FetchOpenAIModels(baseURL, apiKey string) ([]string, error) {
 	ids := make([]string, 0, len(parsed.Data))
 	for _, m := range parsed.Data {
 		if m.ID != "" {
-			ids = append(ids, m.ID)
+			ids = append(ids, strings.TrimPrefix(m.ID, "models/"))
 		}
 	}
 	sort.Strings(ids)

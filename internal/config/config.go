@@ -40,7 +40,7 @@ func Default() Config {
 		BaseURL:      baseURL,
 		Host:         envOr("SAKI_HOST", "127.0.0.1"),
 		Port:         port,
-		MaxTurns:     20,
+		MaxTurns:     0,
 		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target.",
 	}
 }

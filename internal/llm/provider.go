@@ -65,16 +65,28 @@ type Provider interface {
 	Chat(ctx context.Context, req ChatRequest) (ChatResponse, error)
 }
 
+// StreamingProvider is an optional interface for providers that support text delta streaming.
+type StreamingProvider interface {
+	ChatStream(ctx context.Context, req ChatRequest, onDelta func(string)) (ChatResponse, error)
+}
+
+// ProviderFactory constructs a Provider given an API key and optional base URL.
+type ProviderFactory func(apiKey, baseURL string) Provider
+
+var providerRegistry = map[string]ProviderFactory{}
+
+// RegisterProvider registers a named LLM provider module.
+func RegisterProvider(name string, factory ProviderFactory) {
+	providerRegistry[name] = factory
+}
+
 // NewProvider constructs a Provider for the given name.
 func NewProvider(name, apiKey, baseURL string) (Provider, error) {
-	switch name {
-	case "openai", "":
-		return NewOpenAIProvider(apiKey, baseURL), nil
-	case "anthropic":
-		return NewAnthropicProvider(apiKey, baseURL), nil
-	case "gemini":
-		return NewGeminiProvider(apiKey, baseURL), nil
-	default:
-		return nil, fmt.Errorf("unknown provider: %s", name)
+	if name == "" {
+		name = "openai"
 	}
+	if factory, ok := providerRegistry[name]; ok {
+		return factory(apiKey, baseURL), nil
+	}
+	return nil, fmt.Errorf("unknown provider: %s", name)
 }

@@ -50,11 +50,8 @@ type Agent struct {
 	sessions map[string]*Session
 }
 
-// New creates a new Agent instance.
+// New creates a new Agent instance. maxTurns <= 0 means infinite turns.
 func New(provider llm.Provider, registry *target.Registry, model, systemPrompt string, maxTurns int) *Agent {
-	if maxTurns <= 0 {
-		maxTurns = 20
-	}
 	return &Agent{
 		provider:     provider,
 		registry:     registry,
@@ -189,15 +186,47 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 		if _, err := store.ensureDir(sess); err == nil && sess.ScratchDir != "" {
 			ctx = target.WithScratchDir(ctx, sess.ScratchDir)
 		}
+		_ = store.Save(sess)
 	}
 
-	for turn := 0; turn < a.maxTurns; turn++ {
-		resp, err := prov.Chat(ctx, llm.ChatRequest{
+	for turn := 0; a.maxTurns <= 0 || turn < a.maxTurns; turn++ {
+		var resp llm.ChatResponse
+		var err error
+		req := llm.ChatRequest{
 			Model:    model,
 			Messages: sess.Messages,
 			Tools:    tools,
-		})
+		}
+		backoffs := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
+		for attempt := 0; attempt <= len(backoffs); attempt++ {
+			if sp, ok := prov.(llm.StreamingProvider); ok && onEvent != nil {
+				resp, err = sp.ChatStream(ctx, req, func(delta string) {
+					onEvent(Event{Type: "assistant_delta", Content: delta})
+				})
+			} else {
+				resp, err = prov.Chat(ctx, req)
+			}
+			if err == nil || ctx.Err() != nil || attempt == len(backoffs) || !isRetryable(err) {
+				break
+			}
+			wait := backoffs[attempt]
+			if onEvent != nil {
+				onEvent(Event{
+					Type:    "retry",
+					Content: fmt.Sprintf("Retrying %d/%d in %s", attempt+1, len(backoffs), wait),
+					Error:   err.Error(),
+				})
+			}
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+				break
+			case <-time.After(wait):
+			}
+		}
 		if err != nil {
+			sess.UpdatedAt = time.Now()
+			_ = store.Save(sess)
 			if onEvent != nil {
 				onEvent(Event{Type: "error", Error: err.Error()})
 			}
@@ -289,14 +318,28 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 				Name:       tc.Name,
 				Content:    result,
 			})
+			sess.UpdatedAt = time.Now()
+			_ = store.Save(sess)
 		}
 	}
 
 	err := fmt.Errorf("exceeded max turns (%d)", a.maxTurns)
+	sess.UpdatedAt = time.Now()
+	_ = store.Save(sess)
 	if onEvent != nil {
 		onEvent(Event{Type: "error", Error: err.Error()})
 	}
 	return finalContent, err
+}
+
+func isRetryable(err error) bool {
+	s := err.Error()
+	for _, code := range []string{"(400)", "(401)", "(403)", "(404)", "status code: 400", "status code: 401", "status code: 403", "status code: 404"} {
+		if strings.Contains(s, code) {
+			return false
+		}
+	}
+	return true
 }
 
 func fallbackSessionName(input string) string {

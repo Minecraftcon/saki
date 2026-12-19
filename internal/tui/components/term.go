@@ -1,6 +1,7 @@
 package components
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -22,7 +23,7 @@ func EnterRaw() func() {
 	}
 	state := strings.TrimSpace(string(out))
 
-	raw := exec.Command("stty", "-echo", "-icanon", "min", "1", "time", "0")
+	raw := exec.Command("stty", "-echo", "-icanon", "-isig", "min", "1", "time", "0")
 	raw.Stdin = os.Stdin
 	_ = raw.Run()
 
@@ -33,5 +34,13 @@ func EnterRaw() func() {
 		rst := exec.Command("stty", state)
 		rst.Stdin = os.Stdin
 		_ = rst.Run()
+	}
+}
+
+// EnterAltScreen switches to the terminal alternate screen buffer and returns a restore function.
+func EnterAltScreen() func() {
+	fmt.Print("\033[?1049h\033[H")
+	return func() {
+		fmt.Print("\033[?1049l")
 	}
 }

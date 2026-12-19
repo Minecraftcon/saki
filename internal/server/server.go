@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"saki/internal/agent"
+	"saki/internal/config"
+	"saki/internal/tui/components"
 )
 
 // Server exposes saki over HTTP/REST and Server-Sent Events (SSE).
@@ -29,6 +31,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/targets", s.handleTargets)
 	s.mux.HandleFunc("GET /v1/sessions", s.handleSessions)
+	s.mux.HandleFunc("GET /v1/settings", s.handleGetSettings)
+	s.mux.HandleFunc("POST /v1/settings", s.handlePostSettings)
+	s.mux.HandleFunc("GET /v1/models", s.handleModels)
+	s.mux.HandleFunc("GET /v1/providers", s.handleProviders)
 	s.mux.HandleFunc("POST /v1/chat", s.handleChat)
 }
 
@@ -69,6 +75,67 @@ func (s *Server) handleTargets(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleSessions(w http.ResponseWriter, _ *http.Request) {
 	sessions := s.agent.ListSessions()
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	mgr := components.NewManager()
+	cats := mgr.Settings.Categories()
+	schema := make(map[string][]components.SettingItem, len(cats))
+	for _, c := range cats {
+		schema[c] = mgr.Settings.ByCategory(c)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"categories": cats,
+		"schema":     schema,
+		"values":     components.LoadSettings(),
+	})
+}
+
+func (s *Server) handlePostSettings(w http.ResponseWriter, r *http.Request) {
+	var updates map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	vals := components.LoadSettings()
+	for k, v := range updates {
+		vals[k] = v
+	}
+	if err := components.SaveSettings(vals); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"values": vals})
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
+	models, _ := config.LoadModels()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_provider": s.agent.ProviderName(),
+		"active_model":    s.agent.Model(),
+		"models":          models,
+	})
+}
+
+func (s *Server) handleProviders(w http.ResponseWriter, _ *http.Request) {
+	custom, _ := config.LoadProviders()
+	type provInfo struct {
+		Name    string `json:"name"`
+		BaseURL string `json:"base_url,omitempty"`
+		Custom  bool   `json:"custom"`
+	}
+	out := []provInfo{
+		{Name: "openai"},
+		{Name: "anthropic"},
+		{Name: "gemini"},
+	}
+	for _, cp := range custom {
+		out = append(out, provInfo{Name: cp.Name, BaseURL: cp.BaseURL, Custom: true})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_provider": s.agent.ProviderName(),
+		"providers":       out,
+	})
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {

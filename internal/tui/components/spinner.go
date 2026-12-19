@@ -49,6 +49,17 @@ func NewSpinner() *Spinner {
 	return &Spinner{}
 }
 
+type spinnerModule struct{}
+
+func (spinnerModule) Name() string { return "spinner" }
+func (spinnerModule) Settings() []SettingItem {
+	return []SettingItem{
+		{Key: "spinner.enabled", Label: "Braille spinner", Category: "Appearance", Kind: SettingBool, Default: true},
+	}
+}
+
+func init() { RegisterModule(spinnerModule{}) }
+
 // Start begins animating the spinner. Safe to call if already running.
 func (s *Spinner) Start(msg string) {
 	s.mu.Lock()

@@ -127,3 +127,32 @@ func (s *SessionStore) List() ([]*Session, error) {
 	})
 	return out, nil
 }
+
+// FindByID searches all saved sessions for an exact or prefix ID match.
+func (s *SessionStore) FindByID(id string) (*Session, error) {
+	var found *Session
+	_ = filepath.WalkDir(s.baseDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != "session.json" {
+			return nil
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil
+		}
+		var sess Session
+		if uerr := json.Unmarshal(data, &sess); uerr != nil {
+			return nil
+		}
+		if sess.ID == id || (len(id) >= 4 && strings.HasPrefix(sess.ID, id)) {
+			sess.Dir = filepath.Dir(path)
+			sess.ScratchDir = filepath.Join(sess.Dir, "scratch")
+			found = &sess
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if found == nil {
+		return nil, fmt.Errorf("session not found: %s", id)
+	}
+	return found, nil
+}

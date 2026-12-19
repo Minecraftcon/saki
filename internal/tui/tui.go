@@ -6,7 +6,9 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"saki/internal/agent"
 	"saki/internal/config"
 	"saki/internal/llm"
@@ -28,325 +30,795 @@ var commands = []slashCommand{
 	{name: "/models", desc: "switch active model"},
 	{name: "/provider", desc: "switch LLM provider"},
 	{name: "/sessions", desc: "list and resume sessions"},
+	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
 	{name: "/tools", desc: "list available tools"},
-	{name: "/clear", desc: "start a new session"},
 	{name: "/help", desc: "show available commands"},
 	{name: "/exit", desc: "quit saki"},
 	{name: "/quit", desc: "quit saki"},
 }
 
-// Options configures the TUI.
-type Options struct {
-	Agent   *agent.Agent
-	Models  config.ModelsConfig
-	Store   *agent.SessionStore
-	BaseURL string
-	Verbose bool
+var brailleFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+var playfulStatuses = []string{
+	"initializing", "thinking", "pondering", "connecting dots",
+	"reading the room", "sketching a plan", "wiring neurons", "checking context",
+	"tracing paths", "synthesizing", "calibrating", "aligning tokens",
+	"brewing ideas", "scanning horizon", "mapping dependencies", "weighing options",
+	"crafting response", "polishing thoughts", "untangling threads", "focusing",
 }
 
-// Run starts the built-in minimalist terminal UI.
+// Options configures the TUI.
+type Options struct {
+	Agent     *agent.Agent
+	Models    config.ModelsConfig
+	Store     *agent.SessionStore
+	BaseURL   string
+	Verbose   bool
+	SessionID string
+}
+
+type agentEvMsg struct{ ev agent.Event }
+
+type app struct {
+	ctx             context.Context
+	opts            Options
+	ui              *components.Manager
+	sv              *components.ScreenView
+	settingsVals    map[string]any
+	customProviders map[string]config.CustomProvider
+	activeProvName  string
+	sessionID       string
+
+	transcript strings.Builder
+	streamBuf  strings.Builder
+	streaming  bool
+	running    bool
+	runCancel  context.CancelFunc
+	toolCount  int
+	lastArgs   []byte
+	statusMsg  string
+	spinFrame  int
+	spinTick   int
+
+	buf       []rune
+	draft     []rune
+	cursor    int
+	history   []string
+	histIdx   int
+	cmdSel    int
+	ctrlCHint bool
+	escHint   bool
+}
+
+// Run starts the tcell v2 terminal UI with alternate screen buffer, mouse scrollback, and natural inline flow.
 func Run(ctx context.Context, opts Options) error {
-	a := opts.Agent
-	targets := a.Registry().Targets()
-	tools := a.Registry().Tools()
+	sv, err := components.NewScreenView()
+	if err != nil {
+		return err
+	}
+	defer sv.Close()
 
-	fmt.Printf("%ssaki%s %s(%s/%s · %d target(s) · %d tool(s))%s\n", bold, reset, dim, a.ProviderName(), a.Model(), len(targets), len(tools), reset)
-	fmt.Printf("%sType / for commands%s\n\n", dim, reset)
-
-	sessionID := "tui-default"
-	var history []string
 	ui := components.NewManager()
-	customProviders, _ := config.LoadProviders()
+	settingsVals := components.LoadSettings()
+	if v, ok := settingsVals["tools.verbose"].(bool); ok {
+		opts.Verbose = v
+	}
 	if opts.Models == nil {
 		opts.Models = config.DefaultModels()
 	}
+	customProviders, _ := config.LoadProviders()
+	activeProvName := config.LoadState().Provider
+	if activeProvName == "" {
+		activeProvName = opts.Agent.ProviderName()
+	}
+
+	ap := &app{
+		ctx:             ctx,
+		opts:            opts,
+		ui:              ui,
+		sv:              sv,
+		settingsVals:    settingsVals,
+		customProviders: customProviders,
+		activeProvName:  activeProvName,
+		sessionID:       fmt.Sprintf("tui-%d", time.Now().Unix()),
+	}
+
+	a := opts.Agent
+	ap.appendTranscript(fmt.Sprintf("%ssaki%s %s(%s/%s · %d target(s) · %d tool(s))%s\n",
+		bold, reset, dim, a.ProviderName(), a.Model(), len(a.Registry().Targets()), len(a.Registry().Tools()), reset))
+	ap.appendTranscript(fmt.Sprintf("%sType / for commands%s\n\n", dim, reset))
+
+	if opts.SessionID != "" {
+		sess := a.GetOrCreateSession(opts.SessionID)
+		ap.sessionID = sess.ID
+		if len(sess.Messages) > 1 {
+			ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, sess.ID, reset))
+			ap.replaySession(sess)
+		}
+	}
+
+	termEvents := make(chan tcell.Event, 32)
+	components.SetOverlayEventSource(func() tcell.Event { return <-termEvents })
+	go func() {
+		for {
+			ev := sv.Screen.PollEvent()
+			if ev == nil {
+				return
+			}
+			termEvents <- ev
+		}
+	}()
+
+	agentEvents := make(chan agentEvMsg, 64)
+	agentDone := make(chan error, 1)
+	ticker := time.NewTicker(80 * time.Millisecond)
+	defer ticker.Stop()
+
+	ap.draw()
 
 	for {
-		input, err := readLineWithSuggestions(history)
-		if err != nil {
-			return err
-		}
-		input = strings.TrimSpace(input)
-		if input == "" {
-			continue
-		}
-		if len(history) == 0 || history[len(history)-1] != input {
-			history = append(history, input)
-		}
-
-		switch input {
-		case "/exit", "/quit":
+		select {
+		case <-ctx.Done():
 			return nil
-		case "/clear":
-			sessionID = fmt.Sprintf("tui-%d", len(a.ListSessions())+1)
-			fmt.Printf("%ssession cleared%s\n\n", dim, reset)
-			continue
-		case "/provider":
-			providers := make([]string, 0, len(opts.Models))
-			for p := range opts.Models {
-				providers = append(providers, p)
+
+		case <-ticker.C:
+			redraw := false
+			if ap.running {
+				ap.spinFrame++
+				ap.spinTick++
+				redraw = true
 			}
-			for p := range customProviders {
-				if _, ok := opts.Models[p]; !ok {
-					providers = append(providers, p)
-				}
+			if sv.TickAutoScroll() {
+				redraw = true
 			}
-			sort.Strings(providers)
-			menu := append([]string{"+ Add new"}, providers...)
-			idx := ui.PickOne("Select provider", menu)
-			if idx < 0 {
-				continue
+			if redraw {
+				ap.draw()
 			}
 
-			var chosenProv string
-			if idx == 0 {
-				fmt.Printf("%sNew provider%s\n", bold, reset)
-				name, ok := ui.Field("  Name     : ")
-				if !ok {
-					fmt.Println()
-					continue
-				}
-				base, ok := ui.Field("  API Base : ")
-				if !ok {
-					fmt.Println()
-					continue
-				}
-				key, ok := ui.Field("  API Key  : ")
-				if !ok {
-					fmt.Println()
-					continue
-				}
-				name = strings.TrimSpace(name)
-				base = strings.TrimSpace(base)
-				key = strings.TrimSpace(key)
-				if name == "" || base == "" {
-					fmt.Printf("%scancelled (name and API base required)%s\n\n", dim, reset)
-					continue
-				}
-				customProviders[name] = config.CustomProvider{Name: name, BaseURL: base, APIKey: key}
-				_ = config.SaveProviders(customProviders)
+		case msg := <-agentEvents:
+			ap.handleAgentEvent(msg.ev)
+			ap.draw()
 
-				fmt.Printf("%sfetching models from %s...%s\n", dim, base, reset)
-				fetched, ferr := config.FetchOpenAIModels(base, key)
-				if ferr != nil || len(fetched) == 0 {
-					if ferr != nil {
-						fmt.Printf("%scould not fetch models (%v)%s\n", dim, ferr, reset)
-					}
-					raw, ok := ui.Field("  Models (comma-separated): ")
-					if ok {
-						for _, m := range strings.Split(raw, ",") {
-							if m = strings.TrimSpace(m); m != "" {
-								fetched = append(fetched, m)
-							}
-						}
-					}
-				} else {
-					picked := ui.PickMany("Select models", fetched, nil)
-					if len(picked) > 0 {
-						fetched = picked
-					}
-				}
-				if len(fetched) > 0 {
-					opts.Models[name] = fetched
-					_ = config.SaveModels(opts.Models)
-				}
-				chosenProv = name
-			} else {
-				chosenProv = providers[idx-1]
-			}
+		case <-agentDone:
+			ap.running = false
+			ap.runCancel = nil
+			ap.escHint = false
+			ap.streaming = false
+			ap.streamBuf.Reset()
+			ap.statusMsg = ""
+			ap.toolCount = 0
+			ap.draw()
 
-			var newProv llm.Provider
-			var err error
-			if cp, ok := customProviders[chosenProv]; ok {
-				newProv = llm.NewOpenAIProvider(cp.APIKey, cp.BaseURL)
-			} else {
-				apiKey := os.Getenv("SAKI_API_KEY")
-				if apiKey == "" {
-					switch chosenProv {
-					case "anthropic":
-						apiKey = os.Getenv("ANTHROPIC_API_KEY")
-					case "gemini":
-						if apiKey = os.Getenv("GEMINI_API_KEY"); apiKey == "" {
-							apiKey = os.Getenv("GOOGLE_API_KEY")
-						}
-					default:
-						apiKey = os.Getenv("OPENAI_API_KEY")
-					}
+		case ev := <-termEvents:
+			switch e := ev.(type) {
+			case *tcell.EventResize:
+				sv.Screen.Sync()
+				ap.draw()
+
+			case *tcell.EventMouse:
+				btns := e.Buttons()
+				if btns&tcell.WheelUp != 0 {
+					sv.ClearSelection()
+					sv.ScrollUp(3)
+					ap.draw()
+				} else if btns&tcell.WheelDown != 0 {
+					sv.ClearSelection()
+					sv.ScrollDown(3)
+					ap.draw()
+				} else if sv.HandleSelection(e) {
+					ap.draw()
 				}
-				newProv, err = llm.NewProvider(chosenProv, apiKey, opts.BaseURL)
-				if err != nil {
-					fmt.Printf("%serror: %v%s\n\n", dim, err, reset)
-					continue
+
+			case *tcell.EventKey:
+				if quit := ap.handleKey(e, agentEvents, agentDone); quit {
+					return nil
 				}
+				ap.draw()
 			}
-			models := opts.Models[chosenProv]
-			defaultModel := ""
-			if len(models) > 0 {
-				defaultModel = models[0]
+		}
+	}
+}
+
+func (ap *app) appendTranscript(s string) {
+	ap.transcript.WriteString(s)
+}
+
+func (ap *app) handleAgentEvent(ev agent.Event) {
+	switch ev.Type {
+	case "assistant_delta":
+		ap.streaming = true
+		ap.streamBuf.WriteString(ev.Content)
+	case "tool_call":
+		if ev.ToolCall != nil {
+			ap.lastArgs = ev.ToolCall.Arguments
+		}
+		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" {
+			ap.toolCount++
+			ap.statusMsg = fmt.Sprintf("Preparing toolcalls (%d)", ap.toolCount)
+			if ap.opts.Verbose {
+				ap.appendTranscript(ap.ui.ToolCall(ev.ToolName, ap.lastArgs, true))
 			}
-			a.SetProvider(newProv, defaultModel)
-			_ = config.SaveState(config.State{Provider: chosenProv, Model: defaultModel})
-			fmt.Printf("%sprovider -> %s%s\n", dim, chosenProv, reset)
-			if len(models) > 0 {
-				mIdx := ui.PickOne("Select model for "+chosenProv, models)
-				if mIdx >= 0 {
-					a.SetModel(models[mIdx])
-					_ = config.SaveState(config.State{Provider: chosenProv, Model: models[mIdx]})
-					fmt.Printf("%smodel -> %s%s\n\n", dim, models[mIdx], reset)
-				}
-			}
-			continue
-		case "/models":
-			provName := a.ProviderName()
-			models := opts.Models[provName]
-			_, isCustom := customProviders[provName]
-			if len(models) == 0 && !isCustom {
-				fmt.Printf("%sno models configured for %s%s\n\n", dim, provName, reset)
-				continue
-			}
-			if isCustom {
-				menu := append([]string{"+ Manage / fetch models"}, models...)
-				idx := ui.PickOne("Select model ("+provName+")", menu)
-				if idx == 0 {
-					cp := customProviders[provName]
-					fmt.Printf("%sfetching models from %s...%s\n", dim, cp.BaseURL, reset)
-					fetched, ferr := config.FetchOpenAIModels(cp.BaseURL, cp.APIKey)
-					if ferr != nil {
-						fmt.Printf("%serror: %v%s\n\n", dim, ferr, reset)
-						continue
-					}
-					pre := make(map[string]bool, len(models))
-					for _, m := range models {
-						pre[m] = true
-					}
-					picked := ui.PickMany("Select models", fetched, pre)
-					if len(picked) > 0 {
-						opts.Models[provName] = picked
-						_ = config.SaveModels(opts.Models)
-						a.SetModel(picked[0])
-						_ = config.SaveState(config.State{Provider: provName, Model: picked[0]})
-						fmt.Printf("%ssaved %d model(s); active -> %s%s\n\n", dim, len(picked), picked[0], reset)
-					}
-				} else if idx > 0 {
-					a.SetModel(models[idx-1])
-					_ = config.SaveState(config.State{Provider: provName, Model: models[idx-1]})
-					fmt.Printf("%smodel -> %s%s\n\n", dim, models[idx-1], reset)
-				}
-				continue
-			}
-			idx := ui.PickOne("Select model ("+provName+")", models)
-			if idx >= 0 {
-				a.SetModel(models[idx])
-				_ = config.SaveState(config.State{Provider: provName, Model: models[idx]})
-				fmt.Printf("%smodel -> %s%s\n\n", dim, models[idx], reset)
-			}
-			continue
-		case "/sessions":
-			if opts.Store == nil {
-				fmt.Printf("%ssession store unavailable%s\n\n", dim, reset)
-				continue
-			}
-			sessions, err := opts.Store.List()
-			if err != nil || len(sessions) == 0 {
-				fmt.Printf("%sno saved sessions for this directory%s\n\n", dim, reset)
-				continue
-			}
-			labels := make([]string, len(sessions))
-			for i, s := range sessions {
-				name := s.Name
-				if name == "" {
-					name = s.ID
-				}
-				labels[i] = fmt.Sprintf("%-36s  %s", name, s.UpdatedAt.Local().Format("2006-01-02 15:04:05"))
-			}
-			idx := ui.PickOne("Sessions (current directory)", labels)
-			if idx >= 0 {
-				resumed := sessions[idx]
-				a.LoadSession(resumed)
-				sessionID = resumed.ID
-				fmt.Printf("%sresumed: %s%s\n\n", dim, labels[idx], reset)
-				toolResults := make(map[string]string)
-				for _, m := range resumed.Messages {
-					if m.Role == llm.RoleTool && m.ToolCallID != "" {
-						toolResults[m.ToolCallID] = m.Content
-					}
-				}
-				for _, m := range resumed.Messages {
-					switch m.Role {
-					case llm.RoleUser:
-						fmt.Printf("%s> %s%s\n\n", bold, reset, m.Content)
-					case llm.RoleAssistant:
-						if m.Content != "" {
-							fmt.Printf("%s\n\n", ui.Markdown(m.Content))
-						}
-						for _, tc := range m.ToolCalls {
-							if opts.Verbose {
-								fmt.Print(ui.ToolCall(tc.Name, tc.Arguments, true))
-							}
-							fmt.Print(ui.ToolResult(tc.Name, tc.Arguments, toolResults[tc.ID], opts.Verbose))
-						}
-					}
-				}
-			}
-			continue
-		case "/help":
-			for _, c := range commands {
-				fmt.Printf("  %s%-10s%s %s%s%s\n", bold, c.name, reset, dim, c.desc, reset)
-			}
-			fmt.Println()
-			continue
-		case "/targets":
-			for _, t := range a.Registry().Targets() {
-				fmt.Printf("  %s[%s]%s %s (%d tools)\n", dim, t.Kind(), reset, t.Name(), len(t.Tools()))
-			}
-			fmt.Println()
-			continue
-		case "/tools":
-			for _, t := range a.Registry().Tools() {
-				fmt.Printf("  %s%s%s — %s\n", bold, t.Name, reset, t.Description)
-			}
-			fmt.Println()
-			continue
+		}
+	case "tool_result":
+		ap.appendTranscript(ap.ui.ToolResult(ev.ToolName, ap.lastArgs, ev.ToolResult, ap.opts.Verbose))
+		ap.statusMsg = ""
+	case "assistant":
+		ap.streaming = false
+		ap.streamBuf.Reset()
+		w, _ := ap.sv.Screen.Size()
+		ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ap.ui.MarkdownWidth(ev.Content, w)))
+	case "retry":
+		ap.appendTranscript(fmt.Sprintf("%s%s: %s%s\n", dim, ev.Content, ev.Error, reset))
+		ap.statusMsg = ev.Content
+	case "error":
+		ap.streaming = false
+		ap.streamBuf.Reset()
+		ap.appendTranscript(fmt.Sprintf("\n%serror: %s%s\n\n", dim, ev.Error, reset))
+	}
+}
+
+func (ap *app) draw() {
+	w, _ := ap.sv.Screen.Size()
+	if w < 1 {
+		w = 80
+	}
+
+	transcript := ap.transcript.String()
+	if ap.streaming && ap.streamBuf.Len() > 0 {
+		transcript += "\n" + ap.streamBuf.String()
+	}
+
+	var promptRows [][]components.StyledCell
+	var extraRows [][]components.StyledCell
+	addExtra := func(line string) {
+		extraRows = append(extraRows, components.ParseANSILine(line, ap.sv.BaseStyle))
+	}
+
+	curRow, curCol := 0, 2
+	if ap.running {
+		label := ap.statusMsg
+		if label == "" {
+			label = playfulStatuses[(ap.spinTick/20)%len(playfulStatuses)]
+		}
+		promptRows = [][]components.StyledCell{
+			components.ParseANSILine(fmt.Sprintf("%s%s %s%s", dim, brailleFrames[ap.spinFrame%len(brailleFrames)], label, reset), ap.sv.BaseStyle),
+		}
+		if ap.ctrlCHint {
+			addExtra(fmt.Sprintf("%s(Ctrl + C to exit)%s", dim, reset))
+		} else if ap.escHint {
+			addExtra(fmt.Sprintf("%s(Esc to cancel)%s", dim, reset))
+		}
+		ap.sv.Screen.HideCursor()
+	} else {
+		// Build wrapped prompt rows and locate cursor
+		promptText := "> " + string(ap.buf)
+		promptRows = components.WrapStyledLines(promptText, w, ap.sv.BaseStyle)
+		if len(promptRows) == 0 {
+			promptRows = [][]components.StyledCell{nil}
+		}
+		// Bold the leading "> "
+		for i := 0; i < 2 && i < len(promptRows[0]); i++ {
+			promptRows[0][i].Style = promptRows[0][i].Style.Bold(true)
 		}
 
-		var lastArgs []byte
-		toolCount := 0
-		sp := ui.Spinner()
-		sp.Start("")
-		_, err = a.Run(ctx, sessionID, input, func(ev agent.Event) {
-			switch ev.Type {
-			case "tool_call":
-				if ev.ToolCall != nil {
-					lastArgs = ev.ToolCall.Arguments
+		// Compute cursor row/col across newlines and wrapping
+		for i := 0; i < ap.cursor && i < len(ap.buf); i++ {
+			if ap.buf[i] == '\n' {
+				curRow++
+				curCol = 0
+			} else {
+				curCol++
+				if curCol >= w {
+					curRow++
+					curCol = 0
 				}
-				if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" {
-					toolCount++
-					if opts.Verbose {
-						sp.Stop()
-						fmt.Print(ui.ToolCall(ev.ToolName, lastArgs, true))
-						sp.Start(fmt.Sprintf("Preparing toolcalls (%d)", toolCount))
-					} else {
-						sp.Update(fmt.Sprintf("Preparing toolcalls (%d)", toolCount))
-					}
+			}
+		}
+
+		if ap.ctrlCHint {
+			addExtra(fmt.Sprintf("%s(Ctrl + C to exit)%s", dim, reset))
+		} else if ap.escHint {
+			addExtra(fmt.Sprintf("%s(Esc to cancel)%s", dim, reset))
+		} else if matches := filterCommands(string(ap.buf)); len(matches) > 0 {
+			if ap.cmdSel >= len(matches) {
+				ap.cmdSel = len(matches) - 1
+			}
+			if ap.cmdSel < 0 {
+				ap.cmdSel = 0
+			}
+			const maxVisible = 4
+			start := 0
+			if ap.cmdSel >= maxVisible {
+				start = ap.cmdSel - maxVisible + 1
+			}
+			end := start + maxVisible
+			if end > len(matches) {
+				end = len(matches)
+			}
+			for i := start; i < end; i++ {
+				c := matches[i]
+				if i == ap.cmdSel {
+					addExtra(fmt.Sprintf(" > %s%s%s %s%s%s", bold, c.name, reset, dim, c.desc, reset))
+				} else {
+					addExtra(fmt.Sprintf(" - %s%s %s%s", dim, c.name, c.desc, reset))
 				}
-			case "tool_result":
-				sp.Stop()
-				fmt.Print(ui.ToolResult(ev.ToolName, lastArgs, ev.ToolResult, opts.Verbose))
-				sp.Start("")
-			case "assistant":
-				sp.Stop()
-				fmt.Printf("\n%s\n\n", ui.Markdown(ev.Content))
-			case "done":
-				sp.Stop()
-			case "error":
-				sp.Stop()
-				fmt.Printf("\n%serror: %s%s\n\n", dim, ev.Error, reset)
+			}
+			if rem := len(matches) - end; rem > 0 {
+				addExtra(fmt.Sprintf(" %s(%d more commands ...)%s", dim, rem, reset))
+			}
+		}
+	}
+
+	ap.sv.Render(transcript, promptRows, extraRows, curRow, curCol)
+	if ap.running {
+		ap.sv.Screen.HideCursor()
+		ap.sv.Screen.Show()
+	}
+}
+
+func isCtrlC(e *tcell.EventKey) bool {
+	if e.Key() == tcell.KeyCtrlC {
+		return true
+	}
+	if e.Key() == tcell.KeyRune && e.Modifiers()&tcell.ModCtrl != 0 && (e.Rune() == 'c' || e.Rune() == 'C') {
+		return true
+	}
+	return false
+}
+
+func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agentDone chan<- error) bool {
+	if isCtrlC(e) {
+		ap.escHint = false
+		if ap.ctrlCHint {
+			if ap.runCancel != nil {
+				ap.runCancel()
+			}
+			return true
+		}
+		ap.ctrlCHint = true
+		return false
+	}
+	ap.ctrlCHint = false
+	if e.Key() != tcell.KeyEscape {
+		ap.escHint = false
+	}
+
+	switch e.Key() {
+
+	case tcell.KeyPgUp:
+		ap.sv.ScrollUp(10)
+		return false
+
+	case tcell.KeyPgDn:
+		ap.sv.ScrollDown(10)
+		return false
+
+	case tcell.KeyCtrlE:
+		if ap.running {
+			return false
+		}
+		ap.withSuspended(func() {
+			edited, err := components.OpenEditor(string(ap.buf))
+			if err == nil {
+				ap.buf = []rune(edited)
+				ap.cursor = len(ap.buf)
+				ap.cmdSel = 0
 			}
 		})
-		sp.Stop()
-		if err != nil && ctx.Err() != nil {
-			return ctx.Err()
+		return false
+
+	case tcell.KeyTab:
+		matches := filterCommands(string(ap.buf))
+		if len(matches) > 0 && ap.cmdSel < len(matches) {
+			ap.buf = []rune(matches[ap.cmdSel].name)
+			ap.cursor = len(ap.buf)
+			ap.cmdSel = 0
+		}
+		return false
+
+	case tcell.KeyEscape:
+		if ap.running {
+			if ap.escHint {
+				ap.escHint = false
+				if ap.runCancel != nil {
+					ap.runCancel()
+				}
+			} else {
+				ap.escHint = true
+			}
+			return false
+		}
+		ap.sv.ClearSelection()
+		ap.buf = nil
+		ap.cursor = 0
+		ap.cmdSel = 0
+		return false
+
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		if ap.cursor > 0 {
+			ap.buf = append(ap.buf[:ap.cursor-1], ap.buf[ap.cursor:]...)
+			ap.cursor--
+			ap.cmdSel = 0
+		}
+		return false
+
+	case tcell.KeyDelete:
+		if ap.cursor < len(ap.buf) {
+			ap.buf = append(ap.buf[:ap.cursor], ap.buf[ap.cursor+1:]...)
+		}
+		return false
+
+	case tcell.KeyLeft:
+		if ap.cursor > 0 {
+			ap.cursor--
+		}
+		return false
+
+	case tcell.KeyRight:
+		if ap.cursor < len(ap.buf) {
+			ap.cursor++
+		}
+		return false
+
+	case tcell.KeyUp:
+		matches := filterCommands(string(ap.buf))
+		if len(matches) > 0 {
+			if ap.cmdSel > 0 {
+				ap.cmdSel--
+			}
+			return false
+		}
+		if ap.histIdx > 0 {
+			if ap.histIdx == len(ap.history) {
+				ap.draft = append([]rune(nil), ap.buf...)
+			}
+			ap.histIdx--
+			ap.buf = []rune(ap.history[ap.histIdx])
+			ap.cursor = len(ap.buf)
+		}
+		return false
+
+	case tcell.KeyDown:
+		matches := filterCommands(string(ap.buf))
+		if len(matches) > 0 {
+			if ap.cmdSel < len(matches)-1 {
+				ap.cmdSel++
+			}
+			return false
+		}
+		if ap.histIdx < len(ap.history) {
+			ap.histIdx++
+			if ap.histIdx == len(ap.history) {
+				ap.buf = append([]rune(nil), ap.draft...)
+			} else {
+				ap.buf = []rune(ap.history[ap.histIdx])
+			}
+			ap.cursor = len(ap.buf)
+		}
+		return false
+
+	case tcell.KeyEnter:
+		if e.Modifiers()&tcell.ModAlt != 0 {
+			ap.buf = append(ap.buf[:ap.cursor], append([]rune{'\n'}, ap.buf[ap.cursor:]...)...)
+			ap.cursor++
+			ap.cmdSel = 0
+			return false
+		}
+		if ap.running {
+			return false
+		}
+		val := string(ap.buf)
+		matches := filterCommands(val)
+		if len(matches) > 0 && ap.cmdSel < len(matches) {
+			val = matches[ap.cmdSel].name
+		}
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return false
+		}
+		ap.buf = nil
+		ap.cursor = 0
+		ap.cmdSel = 0
+		if len(ap.history) == 0 || ap.history[len(ap.history)-1] != val {
+			ap.history = append(ap.history, val)
+		}
+		ap.histIdx = len(ap.history)
+		ap.sv.ScrollReset()
+
+		if strings.HasPrefix(val, "/") {
+			return ap.handleSlash(val)
+		}
+
+		ap.appendTranscript(fmt.Sprintf("%s> %s%s\n", bold, reset, val))
+		ap.running = true
+		ap.toolCount = 0
+		ap.statusMsg = ""
+		runCtx, runCancel := context.WithCancel(ap.ctx)
+		ap.runCancel = runCancel
+		go func(prompt string) {
+			defer runCancel()
+			_, err := ap.opts.Agent.Run(runCtx, ap.sessionID, prompt, func(ev agent.Event) {
+				agentEvents <- agentEvMsg{ev: ev}
+			})
+			agentDone <- err
+		}(val)
+		return false
+
+	case tcell.KeyRune:
+		r := e.Rune()
+		ap.buf = append(ap.buf[:ap.cursor], append([]rune{r}, ap.buf[ap.cursor:]...)...)
+		ap.cursor++
+		ap.cmdSel = 0
+		return false
+	}
+	return false
+}
+
+func (ap *app) withSuspended(fn func()) {
+	_ = ap.sv.Screen.Suspend()
+	defer func() {
+		_ = ap.sv.Screen.Resume()
+		ap.sv.Screen.EnableMouse()
+		ap.sv.Screen.Sync()
+	}()
+	fn()
+}
+
+func (ap *app) handleSlash(cmd string) bool {
+	a := ap.opts.Agent
+	switch cmd {
+	case "/exit", "/quit":
+		return true
+	case "/help":
+		for _, c := range commands {
+			ap.appendTranscript(fmt.Sprintf("  %s%-10s%s %s%s%s\n", bold, c.name, reset, dim, c.desc, reset))
+		}
+		ap.appendTranscript("\n")
+	case "/targets":
+		for _, t := range a.Registry().Targets() {
+			ap.appendTranscript(fmt.Sprintf("  %s[%s]%s %s (%d tools)\n", dim, t.Kind(), reset, t.Name(), len(t.Tools())))
+		}
+		ap.appendTranscript("\n")
+	case "/tools":
+		for _, t := range a.Registry().Tools() {
+			ap.appendTranscript(fmt.Sprintf("  %s%s%s — %s\n", bold, t.Name, reset, t.Description))
+		}
+		ap.appendTranscript("\n")
+	case "/settings":
+		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
+		if v, ok := ap.settingsVals["tools.verbose"].(bool); ok {
+			ap.opts.Verbose = v
+		}
+	case "/models":
+		ap.pickModel()
+	case "/provider":
+		ap.pickProvider()
+	case "/sessions":
+		if ap.opts.Store == nil {
+			ap.appendTranscript(fmt.Sprintf("%ssession store unavailable%s\n\n", dim, reset))
+			return false
+		}
+		sessions, err := ap.opts.Store.List()
+		if err != nil || len(sessions) == 0 {
+			ap.appendTranscript(fmt.Sprintf("%sno saved sessions for this directory%s\n\n", dim, reset))
+			return false
+		}
+		labels := make([]string, len(sessions))
+		for i, s := range sessions {
+			name := s.Name
+			if name == "" {
+				name = s.ID
+			}
+			labels[i] = fmt.Sprintf("%-36s  %s", name, s.UpdatedAt.Local().Format("2006-01-02 15:04:05"))
+		}
+		idx := components.TcellPickOne(ap.sv.Screen, "Sessions (current directory)", labels)
+		if idx >= 0 {
+			resumed := sessions[idx]
+			a.LoadSession(resumed)
+			ap.sessionID = resumed.ID
+			ap.transcript.Reset()
+			ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, labels[idx], reset))
+			ap.replaySession(resumed)
+		}
+	}
+	return false
+}
+
+func (ap *app) pickModel() {
+	a := ap.opts.Agent
+	provName := ap.activeProvName
+	models := ap.opts.Models[provName]
+	_, isCustom := ap.customProviders[provName]
+	if len(models) == 0 && !isCustom {
+		ap.appendTranscript(fmt.Sprintf("%sno models configured for %s%s\n\n", dim, provName, reset))
+		return
+	}
+	if isCustom {
+		menu := append([]string{"+ Manage / fetch models"}, models...)
+		idx := components.TcellPickOne(ap.sv.Screen, "Select model ("+provName+")", menu)
+		if idx == 0 {
+			cp := ap.customProviders[provName]
+			fetched, ferr := config.FetchOpenAIModels(config.ExpandEnvVars(cp.BaseURL), config.ExpandEnvVars(cp.APIKey))
+			if ferr != nil {
+				ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, ferr, reset))
+				return
+			}
+			pre := make(map[string]bool, len(models))
+			for _, m := range models {
+				pre[m] = true
+			}
+			picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, pre)
+			if len(picked) > 0 {
+				ap.opts.Models[provName] = picked
+				_ = config.SaveModels(ap.opts.Models)
+				a.SetModel(picked[0])
+				_ = config.SaveState(config.State{Provider: provName, Model: picked[0]})
+				ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, len(picked), picked[0], reset))
+			}
+		} else if idx > 0 {
+			a.SetModel(models[idx-1])
+			_ = config.SaveState(config.State{Provider: provName, Model: models[idx-1]})
+			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[idx-1], reset))
+		}
+		return
+	}
+	idx := components.TcellPickOne(ap.sv.Screen, "Select model ("+provName+")", models)
+	if idx >= 0 {
+		a.SetModel(models[idx])
+		_ = config.SaveState(config.State{Provider: provName, Model: models[idx]})
+		ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[idx], reset))
+	}
+}
+
+func (ap *app) pickProvider() {
+	a := ap.opts.Agent
+	providers := make([]string, 0, len(ap.opts.Models))
+	for p := range ap.opts.Models {
+		providers = append(providers, p)
+	}
+	for p := range ap.customProviders {
+		if _, ok := ap.opts.Models[p]; !ok {
+			providers = append(providers, p)
+		}
+	}
+	sort.Strings(providers)
+	menu := append([]string{"+ Add new"}, providers...)
+	idx := components.TcellPickOne(ap.sv.Screen, "Select provider", menu)
+	if idx < 0 {
+		return
+	}
+
+	var chosenProv string
+	if idx == 0 {
+		catalogLabels := make([]string, 0, len(config.ProviderCatalog)+1)
+		catalogLabels = append(catalogLabels, "+ Custom (manual)")
+		for _, p := range config.ProviderCatalog {
+			catalogLabels = append(catalogLabels, fmt.Sprintf("%-34s [%s]", p.Name, p.Kind))
+		}
+		pIdx := components.TcellPickOne(ap.sv.Screen, "Add provider", catalogLabels)
+		if pIdx < 0 {
+			return
+		}
+		var name, base, kind string
+		if pIdx == 0 {
+			var ok bool
+			name, ok = components.TcellField(ap.sv.Screen, "New provider", "Name     : ", "")
+			if !ok {
+				return
+			}
+			base, ok = components.TcellField(ap.sv.Screen, "New provider", "API Base : ", "")
+			if !ok {
+				return
+			}
+			k, ok := components.TcellField(ap.sv.Screen, "New provider", "Kind (openai/anthropic): ", "openai")
+			if !ok {
+				return
+			}
+			kind = strings.TrimSpace(k)
+			if kind == "" {
+				kind = "openai"
+			}
+		} else {
+			preset := config.ProviderCatalog[pIdx-1]
+			name, base, kind = preset.Name, preset.BaseURL, preset.Kind
+		}
+		keyHint := "{OPENAI_API_KEY}"
+		if kind == "anthropic" {
+			keyHint = "{ANTHROPIC_API_KEY}"
+		} else if strings.Contains(strings.ToLower(name), "gemini") {
+			keyHint = "{GEMINI_API_KEY}"
+		}
+		key, ok := components.TcellField(ap.sv.Screen, name, "API Key  : ", keyHint)
+		if !ok {
+			return
+		}
+		name, base, key = strings.TrimSpace(name), strings.TrimSpace(base), strings.TrimSpace(key)
+		if name == "" || base == "" {
+			return
+		}
+		ap.customProviders[name] = config.CustomProvider{Name: name, Kind: kind, BaseURL: base, APIKey: key}
+		_ = config.SaveProviders(ap.customProviders)
+
+		fetched, ferr := config.FetchOpenAIModels(config.ExpandEnvVars(base), config.ExpandEnvVars(key))
+		if ferr != nil || len(fetched) == 0 {
+			raw, ok := components.TcellField(ap.sv.Screen, name, "Models (comma-separated): ", "")
+			if ok {
+				for _, m := range strings.Split(raw, ",") {
+					if m = strings.TrimSpace(m); m != "" {
+						fetched = append(fetched, m)
+					}
+				}
+			}
+		} else if picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, nil); len(picked) > 0 {
+			fetched = picked
+		}
+		if len(fetched) > 0 {
+			ap.opts.Models[name] = fetched
+			_ = config.SaveModels(ap.opts.Models)
+		}
+		chosenProv = name
+	} else {
+		chosenProv = providers[idx-1]
+	}
+
+	var newProv llm.Provider
+	var err error
+	if cp, ok := ap.customProviders[chosenProv]; ok {
+		rk, rb := config.ExpandEnvVars(cp.APIKey), config.ExpandEnvVars(cp.BaseURL)
+		if cp.Kind == "anthropic" {
+			newProv = llm.NewAnthropicProvider(rk, rb)
+		} else {
+			newProv = llm.NewOpenAIProvider(rk, rb)
+		}
+	} else {
+		apiKey := os.Getenv("SAKI_API_KEY")
+		newProv, err = llm.NewProvider(chosenProv, apiKey, ap.opts.BaseURL)
+		if err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, err, reset))
+			return
+		}
+	}
+	models := ap.opts.Models[chosenProv]
+	defaultModel := ""
+	if len(models) > 0 {
+		defaultModel = models[0]
+	}
+	a.SetProvider(newProv, defaultModel)
+	ap.activeProvName = chosenProv
+	_ = config.SaveState(config.State{Provider: chosenProv, Model: defaultModel})
+	ap.appendTranscript(fmt.Sprintf("%sprovider -> %s%s\n", dim, chosenProv, reset))
+	if len(models) > 0 {
+		mIdx := components.TcellPickOne(ap.sv.Screen, "Select model for "+chosenProv, models)
+		if mIdx >= 0 {
+			a.SetModel(models[mIdx])
+			_ = config.SaveState(config.State{Provider: chosenProv, Model: models[mIdx]})
+			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[mIdx], reset))
+		}
+	}
+}
+
+func (ap *app) replaySession(sess *agent.Session) {
+	toolResults := make(map[string]string)
+	for _, m := range sess.Messages {
+		if m.Role == llm.RoleTool && m.ToolCallID != "" {
+			toolResults[m.ToolCallID] = m.Content
+		}
+	}
+	for _, m := range sess.Messages {
+		switch m.Role {
+		case llm.RoleUser:
+			ap.appendTranscript(fmt.Sprintf("%s> %s%s\n\n", bold, reset, m.Content))
+		case llm.RoleAssistant:
+			if m.Content != "" {
+				w, _ := ap.sv.Screen.Size()
+				ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidth(m.Content, w)))
+			}
+			for _, tc := range m.ToolCalls {
+				if ap.opts.Verbose {
+					ap.appendTranscript(ap.ui.ToolCall(tc.Name, tc.Arguments, true))
+				}
+				ap.appendTranscript(ap.ui.ToolResult(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose))
+			}
 		}
 	}
 }
@@ -363,164 +835,3 @@ func filterCommands(prefix string) []slashCommand {
 	}
 	return out
 }
-
-func readLineWithSuggestions(history []string) (string, error) {
-	restore := components.EnterRaw()
-	defer restore()
-
-	var buf []byte
-	var draft []byte
-	cursor := 0
-	histIdx := len(history)
-	selected := 0
-	lastLines := 0
-
-	render := func() {
-		if lastLines > 0 {
-			fmt.Printf("\033[%dA", lastLines)
-		}
-		fmt.Printf("\r\033[J%s> %s%s", bold, reset, string(buf))
-
-		matches := filterCommands(string(buf))
-		lines := 0
-		if len(matches) > 0 {
-			if selected >= len(matches) {
-				selected = len(matches) - 1
-			}
-			if selected < 0 {
-				selected = 0
-			}
-
-			const maxVisible = 4
-			start := 0
-			if selected >= maxVisible {
-				start = selected - maxVisible + 1
-			}
-			end := start + maxVisible
-			if end > len(matches) {
-				end = len(matches)
-			}
-
-			for i := start; i < end; i++ {
-				c := matches[i]
-				if i == selected {
-					fmt.Printf("\n > %s%s%s %s%s%s", bold, c.name, reset, dim, c.desc, reset)
-				} else {
-					fmt.Printf("\n - %s%s %s%s", dim, c.name, c.desc, reset)
-				}
-				lines++
-			}
-			if remaining := len(matches) - end; remaining > 0 {
-				fmt.Printf("\n %s(%d more commands ...)%s", dim, remaining, reset)
-				lines++
-			}
-		}
-		lastLines = lines
-
-		// Position cursor on the prompt line at "> " + cursor
-		if lastLines > 0 {
-			fmt.Printf("\033[%dA", lastLines)
-		}
-		fmt.Printf("\r\033[%dC", 2+cursor)
-	}
-
-	render()
-
-	b := make([]byte, 3)
-	for {
-		n, err := os.Stdin.Read(b[:1])
-		if err != nil || n == 0 {
-			return "", err
-		}
-		ch := b[0]
-
-		switch ch {
-		case 3: // Ctrl+C
-			if lastLines > 0 {
-				fmt.Printf("\033[%dB", lastLines)
-			}
-			fmt.Print("\n")
-			return "/exit", nil
-		case '\r', '\n':
-			matches := filterCommands(string(buf))
-			if len(matches) > 0 && selected >= 0 && selected < len(matches) {
-				buf = []byte(matches[selected].name)
-			}
-			fmt.Printf("\r\033[J%s> %s%s\n", bold, reset, string(buf))
-			return string(buf), nil
-		case '\t':
-			matches := filterCommands(string(buf))
-			if len(matches) > 0 && selected >= 0 && selected < len(matches) {
-				buf = []byte(matches[selected].name)
-				cursor = len(buf)
-				selected = 0
-			}
-		case 127, 8: // Backspace
-			if cursor > 0 {
-				buf = append(buf[:cursor-1], buf[cursor:]...)
-				cursor--
-				selected = 0
-			}
-		case 27: // Escape sequence (arrows or standalone Esc)
-			_, _ = os.Stdin.Read(b[1:2])
-			if b[1] == '[' {
-				_, _ = os.Stdin.Read(b[2:3])
-				matches := filterCommands(string(buf))
-				switch b[2] {
-				case 'A': // Up
-					if len(matches) > 0 {
-						if selected > 0 {
-							selected--
-						}
-					} else if histIdx > 0 {
-						if histIdx == len(history) {
-							draft = append([]byte(nil), buf...)
-						}
-						histIdx--
-						buf = []byte(history[histIdx])
-						cursor = len(buf)
-					}
-				case 'B': // Down
-					if len(matches) > 0 {
-						if selected < len(matches)-1 {
-							selected++
-						}
-					} else if histIdx < len(history) {
-						histIdx++
-						if histIdx == len(history) {
-							buf = append([]byte(nil), draft...)
-						} else {
-							buf = []byte(history[histIdx])
-						}
-						cursor = len(buf)
-					}
-				case 'C': // Right
-					if cursor < len(buf) {
-						cursor++
-					}
-				case 'D': // Left
-					if cursor > 0 {
-						cursor--
-					}
-				}
-			} else {
-				// Standalone Esc: clear current input & suggestions
-				buf = nil
-				cursor = 0
-				selected = 0
-			}
-		default:
-			if ch >= 32 && ch < 127 {
-				buf = append(buf[:cursor], append([]byte{ch}, buf[cursor:]...)...)
-				cursor++
-				selected = 0
-			}
-		}
-		// Move back down to bottom of suggestions before next render()
-		if lastLines > 0 {
-			fmt.Printf("\033[%dB", lastLines)
-		}
-		render()
-	}
-}
-
