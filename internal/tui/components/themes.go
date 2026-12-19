@@ -1,8 +1,17 @@
 package components
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
+
+	"saki/internal/config"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -141,7 +150,17 @@ var Themes = []Theme{
 }
 
 // ThemeByName returns the matching theme, falling back to "default".
+// A custom theme from ~/.config/saki/themes/*.json shadows a built-in of
+// the same name.
 func ThemeByName(name string) Theme {
+	ensureCustomThemesLoaded()
+	customMu.RLock()
+	defer customMu.RUnlock()
+	for _, t := range customThemes {
+		if t.Name == name {
+			return t
+		}
+	}
 	for _, t := range Themes {
 		if t.Name == name {
 			return t
@@ -150,13 +169,304 @@ func ThemeByName(name string) Theme {
 	return Themes[0]
 }
 
-// ThemeNames returns all registered theme names in order.
+// ThemeNames returns all registered theme names in order: built-ins first
+// (a shadowing custom theme keeps the built-in's slot), then any remaining
+// custom themes in file order. Names are unique.
 func ThemeNames() []string {
-	out := make([]string, len(Themes))
-	for i, t := range Themes {
-		out[i] = t.Name
+	ensureCustomThemesLoaded()
+	customMu.RLock()
+	defer customMu.RUnlock()
+	seen := make(map[string]bool, len(Themes)+len(customThemes))
+	out := make([]string, 0, len(Themes)+len(customThemes))
+	for _, t := range Themes {
+		if !seen[t.Name] {
+			seen[t.Name] = true
+			out = append(out, t.Name)
+		}
+	}
+	for _, t := range customThemes {
+		if !seen[t.Name] {
+			seen[t.Name] = true
+			out = append(out, t.Name)
+		}
 	}
 	return out
+}
+
+var (
+	customMu           sync.RWMutex
+	customThemes       []Theme
+	customThemesLoaded bool
+)
+
+// CustomThemesDir returns ~/.config/saki/themes.
+func CustomThemesDir() (string, error) {
+	dir, err := config.Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "themes"), nil
+}
+
+func ensureCustomThemesLoaded() {
+	customMu.RLock()
+	loaded := customThemesLoaded
+	customMu.RUnlock()
+	if loaded {
+		return
+	}
+	_, _ = ReloadCustomThemes()
+}
+
+// ReloadCustomThemes (re)scans ~/.config/saki/themes/*.json and replaces the
+// registered custom themes. It is called lazily on first use; call it again
+// to pick up files added while saki is running.
+func ReloadCustomThemes() ([]Theme, error) {
+	dir, err := CustomThemesDir()
+	if err != nil {
+		return nil, err
+	}
+	themes, err := LoadCustomThemesFromDir(dir)
+	customMu.Lock()
+	customThemes = themes
+	customThemesLoaded = true
+	customMu.Unlock()
+	return themes, err
+}
+
+// themeFile is the on-disk JSON format for a custom theme. Only the six base
+// colors are required; the four diff colors are optional and fall back to
+// the "default" theme individually.
+type themeFile struct {
+	Name      string          `json:"name"`
+	GradFrom  json.RawMessage `json:"grad_from"`
+	GradTo    json.RawMessage `json:"grad_to"`
+	Dim       json.RawMessage `json:"dim"`
+	Bold      json.RawMessage `json:"bold"`
+	Accent    json.RawMessage `json:"accent"`
+	Error     json.RawMessage `json:"error"`
+	Border    json.RawMessage `json:"border,omitempty"` // optional; defaults to dim
+	DiffAddFg json.RawMessage `json:"diff_add_fg,omitempty"`
+	DiffAddBg json.RawMessage `json:"diff_add_bg,omitempty"`
+	DiffDelFg json.RawMessage `json:"diff_del_fg,omitempty"`
+	DiffDelBg json.RawMessage `json:"diff_del_bg,omitempty"`
+	Glamour   string          `json:"glamour,omitempty"`
+}
+
+// ParseThemeFile parses one custom-theme JSON document. fallback supplies
+// values for omitted optional fields (usually the "default" theme).
+func ParseThemeFile(data []byte, fallback Theme) (Theme, error) {
+	var f themeFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return Theme{}, err
+	}
+	name := strings.TrimSpace(f.Name)
+	if name == "" {
+		return Theme{}, errors.New("theme: missing \"name\"")
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return Theme{}, fmt.Errorf("theme %q: name must not contain path separators", name)
+	}
+
+	required := []struct {
+		field string
+		raw   json.RawMessage
+	}{
+		{"grad_from", f.GradFrom},
+		{"grad_to", f.GradTo},
+		{"dim", f.Dim},
+		{"bold", f.Bold},
+		{"accent", f.Accent},
+		{"error", f.Error},
+	}
+	colors := make(map[string]RGB, len(required))
+	for _, r := range required {
+		c, set, err := parseThemeColor(r.raw)
+		if err != nil {
+			return Theme{}, fmt.Errorf("theme %q: %s: %w", name, r.field, err)
+		}
+		if !set {
+			return Theme{}, fmt.Errorf("theme %q: missing required color %q", name, r.field)
+		}
+		colors[r.field] = c
+	}
+
+	optional := []struct {
+		field string
+		raw   json.RawMessage
+		def   string
+	}{
+		{"diff_add_fg", f.DiffAddFg, fallback.DiffAddFg},
+		{"diff_add_bg", f.DiffAddBg, fallback.DiffAddBg},
+		{"diff_del_fg", f.DiffDelFg, fallback.DiffDelFg},
+		{"diff_del_bg", f.DiffDelBg, fallback.DiffDelBg},
+	}
+	diff := make(map[string]string, len(optional))
+	for _, o := range optional {
+		c, set, err := parseThemeColor(o.raw)
+		if err != nil {
+			return Theme{}, fmt.Errorf("theme %q: %s: %w", name, o.field, err)
+		}
+		if !set {
+			diff[o.field] = o.def
+			continue
+		}
+		if strings.HasSuffix(o.field, "_bg") {
+			diff[o.field] = bgANSI(c)
+		} else {
+			diff[o.field] = fgANSI(c)
+		}
+	}
+
+	border := fgANSI(colors["dim"])
+	if c, set, err := parseThemeColor(f.Border); err != nil {
+		return Theme{}, fmt.Errorf("theme %q: border: %w", name, err)
+	} else if set {
+		border = fgANSI(c)
+	}
+
+	glamour := strings.TrimSpace(f.Glamour)
+	if glamour == "" {
+		glamour = "dark"
+	}
+	return Theme{
+		Name:      name,
+		Base:      tcell.StyleDefault,
+		GradFrom:  colors["grad_from"],
+		GradTo:    colors["grad_to"],
+		Dim:       fgANSI(colors["dim"]),
+		Bold:      fgBoldANSI(colors["bold"]),
+		Accent:    fgANSI(colors["accent"]),
+		Border:    border,
+		Error:     fgANSI(colors["error"]),
+		DiffAddFg: diff["diff_add_fg"],
+		DiffAddBg: diff["diff_add_bg"],
+		DiffDelFg: diff["diff_del_fg"],
+		DiffDelBg: diff["diff_del_bg"],
+		Glamour:   glamour,
+	}, nil
+}
+
+// parseThemeColor accepts "#rrggbb", "rrggbb", "#rgb", or [r,g,b] with each
+// component in 0-255. An absent/null value reports set=false.
+func parseThemeColor(raw json.RawMessage) (RGB, bool, error) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return RGB{}, false, nil
+	}
+	if strings.HasPrefix(s, "[") {
+		var parts []int
+		if err := json.Unmarshal(raw, &parts); err != nil {
+			return RGB{}, false, err
+		}
+		if len(parts) != 3 {
+			return RGB{}, false, fmt.Errorf("expected 3 components [r,g,b], got %d", len(parts))
+		}
+		for _, p := range parts {
+			if p < 0 || p > 255 {
+				return RGB{}, false, fmt.Errorf("component %d out of range 0-255", p)
+			}
+		}
+		return RGB{parts[0], parts[1], parts[2]}, true, nil
+	}
+	var hex string
+	if err := json.Unmarshal(raw, &hex); err != nil {
+		return RGB{}, false, fmt.Errorf("expected hex string or [r,g,b] array")
+	}
+	hex = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(hex), "#"))
+	if len(hex) == 3 {
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	}
+	if len(hex) != 6 {
+		return RGB{}, false, fmt.Errorf("invalid hex color %q: want #rrggbb", hex)
+	}
+	var rgb [3]int
+	for i := range rgb {
+		v, err := strconv.ParseInt(hex[i*2:i*2+2], 16, 32)
+		if err != nil {
+			return RGB{}, false, fmt.Errorf("invalid hex color %q", hex)
+		}
+		rgb[i] = int(v)
+	}
+	return RGB{rgb[0], rgb[1], rgb[2]}, true, nil
+}
+
+func fgANSI(c RGB) string     { return fmt.Sprintf("\033[38;2;%d;%d;%dm", c.R, c.G, c.B) }
+func fgBoldANSI(c RGB) string { return fmt.Sprintf("\033[1;38;2;%d;%d;%dm", c.R, c.G, c.B) }
+func bgANSI(c RGB) string     { return fmt.Sprintf("\033[48;2;%d;%d;%dm", c.R, c.G, c.B) }
+
+// LoadCustomThemesFromDir loads every *.json theme in dir, in filename
+// order. A missing directory yields no themes and no error. Files that are
+// malformed, missing required colors, or duplicate an earlier theme name are
+// skipped; their errors are joined and returned alongside the valid themes.
+func LoadCustomThemesFromDir(dir string) ([]Theme, error) {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+	var (
+		themes []Theme
+		errs   []error
+		seen   = make(map[string]bool)
+	)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", e.Name(), err))
+			continue
+		}
+		// Files may omit "name"; fall back to the file name.
+		var probe struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(data, &probe)
+		if strings.TrimSpace(probe.Name) == "" {
+			probe.Name = strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+			patched, merr := injectThemeName(data, probe.Name)
+			if merr != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", e.Name(), merr))
+				continue
+			}
+			data = patched
+		}
+		t, err := ParseThemeFile(data, Themes[0])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", e.Name(), err))
+			continue
+		}
+		if seen[t.Name] {
+			errs = append(errs, fmt.Errorf("%s: duplicate theme name %q", e.Name(), t.Name))
+			continue
+		}
+		seen[t.Name] = true
+		themes = append(themes, t)
+	}
+	return themes, errors.Join(errs...)
+}
+
+func injectThemeName(data []byte, name string) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		m = make(map[string]json.RawMessage)
+	}
+	b, err := json.Marshal(name)
+	if err != nil {
+		return nil, err
+	}
+	m["name"] = b
+	return json.Marshal(m)
 }
 
 // ThemePreviewLines returns sample lines rendered in the given theme with gradients.
@@ -189,4 +499,83 @@ func (themeModule) Settings() []SettingItem {
 	}
 }
 
-func init() { RegisterModule(themeModule{}) }
+type themeJSON struct {
+	Name      string `json:"name"`
+	GradFrom  [3]int `json:"grad_from"`
+	GradTo    [3]int `json:"grad_to"`
+	Dim       string `json:"dim"`
+	Bold      string `json:"bold"`
+	Accent    string `json:"accent"`
+	Error     string `json:"error"`
+	DiffAddFg string `json:"diff_add_fg"`
+	DiffAddBg string `json:"diff_add_bg"`
+	DiffDelFg string `json:"diff_del_fg"`
+	DiffDelBg string `json:"diff_del_bg"`
+}
+
+func hexANSI(hex string, bg, bold bool, fallback string) string {
+	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(h) != 6 {
+		return fallback
+	}
+	r, err1 := strconv.ParseInt(h[0:2], 16, 32)
+	g, err2 := strconv.ParseInt(h[2:4], 16, 32)
+	b, err3 := strconv.ParseInt(h[4:6], 16, 32)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return fallback
+	}
+	mode := 38
+	if bg {
+		mode = 48
+	}
+	if bold {
+		return fmt.Sprintf("\033[1;%d;2;%d;%d;%dm", mode, r, g, b)
+	}
+	return fmt.Sprintf("\033[%d;2;%d;%d;%dm", mode, r, g, b)
+}
+
+func loadCustomThemes() {
+	dir, err := config.Dir()
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "themes"))
+	if err != nil {
+		return
+	}
+	def := Themes[0]
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "themes", e.Name()))
+		if err != nil {
+			continue
+		}
+		var tj themeJSON
+		if json.Unmarshal(data, &tj) != nil || tj.Name == "" {
+			continue
+		}
+		Themes = append(Themes, Theme{
+			Name:      tj.Name,
+			Base:      tcell.StyleDefault,
+			GradFrom:  RGB{tj.GradFrom[0], tj.GradFrom[1], tj.GradFrom[2]},
+			GradTo:    RGB{tj.GradTo[0], tj.GradTo[1], tj.GradTo[2]},
+			Dim:       hexANSI(tj.Dim, false, false, def.Dim),
+			Bold:      hexANSI(tj.Bold, false, true, def.Bold),
+			Accent:    hexANSI(tj.Accent, false, false, def.Accent),
+			Border:    hexANSI(tj.Dim, false, false, def.Border),
+			Error:     hexANSI(tj.Error, false, false, def.Error),
+			DiffAddFg: hexANSI(tj.DiffAddFg, false, false, def.DiffAddFg),
+			DiffAddBg: hexANSI(tj.DiffAddBg, true, false, def.DiffAddBg),
+			DiffDelFg: hexANSI(tj.DiffDelFg, false, false, def.DiffDelFg),
+			DiffDelBg: hexANSI(tj.DiffDelBg, true, false, def.DiffDelBg),
+			Glamour:   "dark",
+		})
+	}
+}
+
+func init() {
+	loadCustomThemes()
+	RegisterModule(themeModule{})
+}

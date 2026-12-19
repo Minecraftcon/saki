@@ -1,0 +1,76 @@
+# saki
+
+A single-binary Go agent you can point at local workspaces, HTTP/REST endpoints, and MCP servers—with a built-in terminal UI and a headless HTTP/SSE server for building custom UIs on top.
+
+## Build
+
+```bash
+go build -o saki ./cmd/saki
+```
+
+## Quick Start
+
+```bash
+# Interactive TUI pointed at current directory
+./saki
+
+# Continue the most recent session (or by ID/prefix)
+./saki -c
+./saki -c <session-id>
+
+# One-shot CLI run
+./saki run --target . "summarize this repository"
+
+# Headless HTTP/SSE server
+./saki serve --port 8080 --target .
+./saki serve --daemon --port 8080 --target .
+./saki status
+./saki stop
+```
+
+## Flags & Environment Variables
+
+| Flag | Env Var | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--target` | `SAKI_TARGET` | `.` | Local directory target |
+| `--provider` | `SAKI_PROVIDER` | `openai` | Provider (`openai`, `anthropic`, `gemini`, or custom) |
+| `--model` | `SAKI_MODEL` | — | Model ID |
+| `--base-url` | `SAKI_BASE_URL` | — | Custom provider base URL |
+| `--http` | — | — | Optional HTTP/REST base URL target |
+| `--mcp` | — | — | Optional MCP stdio server command |
+| `--host` | — | `127.0.0.1` | HTTP server host |
+| `--port` | `SAKI_PORT` | `8080` | HTTP server port |
+| `-c`, `--continue` | — | — | Continue last session or specific session ID |
+| `-v` | — | `false` | Verbose tool call output |
+| `--daemon` | — | `false` | Run `serve` detached in background |
+
+API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` (`GOOGLE_API_KEY`). Custom providers also support `{ENV_VAR}` placeholders.
+
+## TUI Controls & Commands
+
+- `/provider` — Switch provider or add from 200+ OpenAI/Anthropic-compatible presets
+- `/models` — Switch model or fetch/toggle models from the provider
+- `/sessions` — Browse and resume saved sessions for the current directory
+- `/settings` — Configure appearance, themes, tools, and agent settings
+- `/targets`, `/tools`, `/help`, `/exit`
+- **Shortcuts**: `Alt+Enter` / `Ctrl+J` (newline), `Ctrl+E` (external editor), `Esc` 2x (cancel running prompt), `Ctrl+C` 2x (exit), mouse drag (select & copy).
+
+## HTTP API
+
+- `GET /health` — Health check
+- `GET /v1/targets` — Attached targets
+- `GET /v1/sessions` — Active and persisted sessions
+- `GET /v1/providers` — Configured providers
+- `GET /v1/models` & `POST /v1/models` — List or switch active model
+- `GET /v1/settings` & `POST /v1/settings` — Read or update module settings
+- `POST /v1/chat` — Run a turn (`{"session_id","message","stream":true}` for SSE)
+
+## Configuration & Storage
+
+- `~/.config/saki/providers.json` — Custom providers
+- `~/.config/saki/models.json` — Enabled models per provider
+- `~/.config/saki/settings.json` — Module settings
+- `~/.config/saki/state.json` — Last active provider & model
+- `~/.config/saki/themes/*.json` — Custom theme palettes
+- `~/.config/saki/modules/` — External executable modules (`--manifest`)
+- `~/.saki/sessions/<YYYY-MM-DD>/chat-<HHMMSS>-<name>/` — Session history, `state.json`, `scratch/` (`$SCRATCH`), and `diffs/`
