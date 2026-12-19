@@ -1,0 +1,242 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"saki/internal/agent"
+	"saki/internal/config"
+	"saki/internal/llm"
+	"saki/internal/server"
+	"saki/internal/target"
+	"saki/internal/tui"
+)
+
+const version = "0.1.0"
+
+func main() {
+	cfg := config.Default()
+
+	var (
+		targetDir string
+		httpURL   string
+		mcpCmd    string
+		provider  string
+		model     string
+		baseURL   string
+		host       string
+		port       int
+		verbose    bool
+		daemon     bool
+		continueID string
+	)
+
+	fs := flag.NewFlagSet("saki", flag.ExitOnError)
+	fs.StringVar(&targetDir, "target", cfg.Target, "Local directory target")
+	fs.StringVar(&httpURL, "http", "", "Optional HTTP/REST base URL target")
+	fs.StringVar(&mcpCmd, "mcp", "", "Optional MCP stdio server command (e.g. 'npx -y ...')")
+	fs.StringVar(&provider, "provider", cfg.Provider, "LLM provider (openai, anthropic, gemini)")
+	fs.StringVar(&model, "model", cfg.Model, "Model name")
+	fs.StringVar(&baseURL, "base-url", cfg.BaseURL, "Custom provider base URL")
+	fs.StringVar(&host, "host", cfg.Host, "HTTP server host")
+	fs.IntVar(&port, "port", cfg.Port, "HTTP server port")
+	fs.BoolVar(&verbose, "v", false, "Verbose tool call output")
+	fs.BoolVar(&daemon, "daemon", false, "Run saki serve in the background")
+	fs.StringVar(&continueID, "c", "", "Continue a saved session by ID")
+	fs.StringVar(&continueID, "continue", "", "Continue a saved session by ID")
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr, "saki %s — single-binary autonomous agent\n\n", version)
+		fmt.Fprintf(os.Stderr, "Usage:\n  saki [tui|serve|run|version] [flags]\n\n")
+		fmt.Fprintf(os.Stderr, "Flags:\n")
+		fs.PrintDefaults()
+		fmt.Fprintf(os.Stderr, "\nEnvironment:\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_PROVIDER   LLM provider (openai, anthropic, gemini)\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_MODEL      Model ID\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_API_KEY    Provider API key (or OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY)\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_BASE_URL   Custom provider base URL\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_TARGET     Local directory target\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_PORT       HTTP server port\n")
+	}
+
+	cmd := "tui"
+	args := os.Args[1:]
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd = args[0]
+		args = args[1:]
+	}
+	continueLast := false
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if (args[i] == "-c" || args[i] == "--continue") && (i+1 >= len(args) || strings.HasPrefix(args[i+1], "-")) {
+			continueLast = true
+			continue
+		}
+		filtered = append(filtered, args[i])
+	}
+	_ = fs.Parse(filtered)
+
+	if cmd == "version" {
+		fmt.Printf("saki %s\n", version)
+		return
+	}
+	if cmd == "stop" {
+		if err := server.StopDaemon(); err != nil {
+			log.Fatalf("stop: %v", err)
+		}
+		fmt.Println("saki daemon stopped")
+		return
+	}
+	if cmd == "status" {
+		st, err := server.LoadDaemonState()
+		if err != nil {
+			fmt.Println("saki daemon: not running")
+			return
+		}
+		if server.DaemonHealthy(st) {
+			fmt.Printf("saki daemon: running (pid=%d url=%s)\n", st.PID, st.URL)
+		} else {
+			fmt.Printf("saki daemon: unreachable (pid=%d url=%s)\n", st.PID, st.URL)
+		}
+		return
+	}
+
+	cfg.Target = targetDir
+	cfg.Provider = provider
+	cfg.Model = model
+	cfg.BaseURL = baseURL
+	cfg.Host = host
+	cfg.Port = port
+	if st := config.LoadState(); st.Provider != "" && os.Getenv("SAKI_PROVIDER") == "" && provider == config.Default().Provider {
+		cfg.Provider = st.Provider
+		if st.Model != "" && os.Getenv("SAKI_MODEL") == "" && model == config.Default().Model {
+			cfg.Model = st.Model
+		}
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	reg := target.NewRegistry()
+	defer reg.Close()
+	if cfg.Target != "" {
+		lt, err := target.NewLocalTarget(cfg.Target)
+		if err != nil {
+			log.Fatalf("local target: %v", err)
+		}
+		reg.Register(lt)
+	}
+	if httpURL != "" {
+		reg.Register(target.NewHTTPTarget("http", httpURL))
+	}
+	if mcpCmd != "" {
+		parts := strings.Fields(mcpCmd)
+		mt, err := target.NewMCPTarget(ctx, "mcp", parts[0], parts[1:]...)
+		if err != nil {
+			log.Fatalf("mcp target: %v", err)
+		}
+		reg.Register(mt)
+	}
+
+	customProviders, _ := config.LoadProviders()
+	var prov llm.Provider
+	var err error
+	if cp, ok := customProviders[cfg.Provider]; ok {
+		resolvedKey := config.ExpandEnvVars(cp.APIKey)
+		resolvedBase := config.ExpandEnvVars(cp.BaseURL)
+		if cp.Kind == "anthropic" {
+			prov = llm.NewAnthropicProvider(resolvedKey, resolvedBase)
+		} else {
+			prov = llm.NewOpenAIProvider(resolvedKey, resolvedBase)
+		}
+	} else {
+		prov, err = llm.NewProvider(cfg.Provider, cfg.APIKey, cfg.BaseURL)
+		if err != nil {
+			log.Fatalf("provider: %v", err)
+		}
+	}
+
+	ag := agent.New(prov, reg, cfg.Model, cfg.SystemPrompt, cfg.MaxTurns)
+
+	modelsCfg, _ := config.LoadModels()
+	var store *agent.SessionStore
+	absTarget, _ := filepath.Abs(cfg.Target)
+	if st, err := agent.NewSessionStore(absTarget); err == nil {
+		store = st
+		ag.SetStore(st)
+		if continueID != "" {
+			sess, serr := st.FindByID(continueID)
+			if serr != nil {
+				log.Fatalf("continue: %v", serr)
+			}
+			ag.LoadSession(sess)
+		} else if continueLast {
+			list, lerr := st.List()
+			if lerr != nil || len(list) == 0 {
+				log.Fatal("continue: no saved sessions for this directory")
+			}
+			ag.LoadSession(list[0])
+			continueID = list[0].ID
+		}
+	}
+
+	switch cmd {
+	case "serve":
+		if daemon {
+			var childArgs []string
+			for _, a := range filtered {
+				if a == "--daemon" || a == "-daemon" || a == "--daemon=true" || a == "-daemon=true" {
+					continue
+				}
+				childArgs = append(childArgs, a)
+			}
+			st, err := server.StartDaemon(cfg.Host, cfg.Port, childArgs)
+			if err != nil {
+				log.Fatalf("daemon: %v", err)
+			}
+			fmt.Printf("saki daemon started (pid=%d url=%s)\n", st.PID, st.URL)
+			return
+		}
+		addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+		srv := server.New(ag)
+		log.Printf("saki %s listening on http://%s (provider=%s model=%s target=%s)", version, addr, cfg.Provider, cfg.Model, cfg.Target)
+		httpSrv := &http.Server{Addr: addr, Handler: srv}
+		go func() {
+			<-ctx.Done()
+			_ = httpSrv.Close()
+		}()
+		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("server: %v", err)
+		}
+	case "run":
+		prompt := strings.Join(fs.Args(), " ")
+		if prompt == "" {
+			log.Fatal("usage: saki run <prompt>")
+		}
+		reply, err := ag.Run(ctx, "cli", prompt, nil)
+		if err != nil {
+			log.Fatalf("run: %v", err)
+		}
+		fmt.Println(reply)
+	case "tui":
+		if err := tui.Run(ctx, tui.Options{
+			Agent:     ag,
+			Models:    modelsCfg,
+			Store:     store,
+			BaseURL:   cfg.BaseURL,
+			Verbose:   verbose,
+			SessionID: continueID,
+		}); err != nil {
+			log.Fatalf("tui: %v", err)
+		}
+	default:
+		log.Fatalf("unknown command: %s (expected: tui, serve, run, version)", cmd)
+	}
+}

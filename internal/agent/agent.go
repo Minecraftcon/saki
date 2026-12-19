@@ -308,6 +308,12 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 					Name:       tc.Name,
 					Content:    "done",
 				})
+				if finalContent != "" {
+					sess.Messages = append(sess.Messages, llm.Message{
+						Role:    llm.RoleAssistant,
+						Content: finalContent,
+					})
+				}
 				sess.UpdatedAt = time.Now()
 				_ = store.Save(sess)
 				if onEvent != nil {

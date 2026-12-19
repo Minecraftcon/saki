@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -246,8 +247,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 			}
 		}
 	case "tool_result":
-		w, _ := ap.sv.Screen.Size()
-		ap.appendTranscript(components.FormatToolResultBlock(ev.ToolName, ap.lastArgs, ev.ToolResult, ap.opts.Verbose, ap.theme, w))
+		ap.appendTranscript(components.FormatToolResultThemed(ev.ToolName, ap.lastArgs, ev.ToolResult, ap.opts.Verbose, ap.theme))
 		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ap.toolCount > 0 {
 			ap.toolCount--
 		}
@@ -881,11 +881,20 @@ func (ap *app) replaySession(sess *agent.Session) {
 				ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidth(m.Content, w)))
 			}
 			for _, tc := range m.ToolCalls {
+				if tc.Name == "finish_response" && m.Content == "" {
+					var p struct {
+						Text string `json:"text"`
+					}
+					if err := json.Unmarshal(tc.Arguments, &p); err == nil && p.Text != "" {
+						w, _ := ap.sv.Screen.Size()
+						ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidth(p.Text, w)))
+					}
+					continue
+				}
 				if ap.opts.Verbose {
 					ap.appendTranscript(ap.ui.ToolCall(tc.Name, tc.Arguments, true))
 				}
-				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(components.FormatToolResultBlock(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.theme, w))
+				ap.appendTranscript(components.FormatToolResultThemed(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.theme))
 			}
 		}
 	}
