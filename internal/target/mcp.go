@@ -61,6 +61,19 @@ func (m *MCPTarget) Name() string          { return m.name }
 func (m *MCPTarget) Kind() string          { return "mcp" }
 func (m *MCPTarget) Tools() []llm.ToolDef  { return m.tools }
 
+// Close terminates the spawned MCP stdio subprocess.
+func (m *MCPTarget) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stdin != nil {
+		_ = m.stdin.Close()
+	}
+	if m.cmd != nil && m.cmd.Process != nil {
+		return m.cmd.Process.Kill()
+	}
+	return nil
+}
+
 func (m *MCPTarget) call(method string, params any) (json.RawMessage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

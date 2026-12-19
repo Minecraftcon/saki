@@ -14,8 +14,9 @@ import (
 
 // Event represents a real-time agent lifecycle event for UIs (TUI, SSE, WS).
 type Event struct {
-	Type       string        `json:"type"` // "assistant", "tool_call", "tool_result", "error", "done"
+	Type       string        `json:"type"` // "assistant", "tool_batch", "tool_call", "tool_result", "error", "done"
 	Content    string        `json:"content,omitempty"`
+	BatchSize  int           `json:"batch_size,omitempty"`
 	ToolCall   *llm.ToolCall `json:"tool_call,omitempty"`
 	ToolName   string        `json:"tool_name,omitempty"`
 	ToolResult string        `json:"tool_result,omitempty"`
@@ -84,6 +85,20 @@ func (a *Agent) SetModel(model string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.model = model
+}
+
+// SetMaxTurns updates the maximum turns per run (<= 0 means infinite).
+func (a *Agent) SetMaxTurns(n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.maxTurns = n
+}
+
+// Store returns the attached persistent SessionStore, if any.
+func (a *Agent) Store() *SessionStore {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.store
 }
 
 // ProviderName returns the active provider name.
@@ -256,6 +271,18 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 				onEvent(Event{Type: "done", Content: finalContent})
 			}
 			return finalContent, nil
+		}
+
+		if onEvent != nil {
+			batch := 0
+			for i := range msg.ToolCalls {
+				if msg.ToolCalls[i].Name != "set_session_name" && msg.ToolCalls[i].Name != "finish_response" {
+					batch++
+				}
+			}
+			if batch > 0 {
+				onEvent(Event{Type: "tool_batch", BatchSize: batch})
+			}
 		}
 
 		for i := range msg.ToolCalls {

@@ -307,6 +307,67 @@ func TcellField(s tcell.Screen, title, label, hint string) (string, bool) {
 	}
 }
 
+// TcellPickTheme renders a single-select theme picker with a live preview below.
+func TcellPickTheme(s tcell.Screen, title string, names []string) int {
+	if len(names) == 0 {
+		return -1
+	}
+	selected := 0
+	for {
+		w, h := s.Size()
+		t := ThemeByName(names[selected])
+		s.SetStyle(tcell.StyleDefault)
+		s.Clear()
+
+		drawTextRow(s, 0, w, fmt.Sprintf("%s%s%s", t.Gradient(title), "", Reset), tcell.StyleDefault)
+		y := 1
+		for i, name := range names {
+			if y >= h {
+				break
+			}
+			if i == selected {
+				drawTextRow(s, y, w, fmt.Sprintf(" > %s", t.Gradient(name)), tcell.StyleDefault)
+			} else {
+				drawTextRow(s, y, w, fmt.Sprintf(" - %s%s%s", t.Dim, name, Reset), tcell.StyleDefault)
+			}
+			y++
+		}
+		y++
+		for _, line := range ThemePreviewLines(t) {
+			if y >= h {
+				break
+			}
+			drawTextRow(s, y, w, line, tcell.StyleDefault)
+			y++
+		}
+		s.HideCursor()
+		s.Show()
+
+		ev := pollOverlayEvent(s)
+		switch e := ev.(type) {
+		case *tcell.EventResize:
+			s.Sync()
+		case *tcell.EventKey:
+			switch e.Key() {
+			case tcell.KeyEscape, tcell.KeyCtrlC:
+				s.SetStyle(tcell.StyleDefault)
+				return -1
+			case tcell.KeyEnter:
+				s.SetStyle(tcell.StyleDefault)
+				return selected
+			case tcell.KeyUp:
+				if selected > 0 {
+					selected--
+				}
+			case tcell.KeyDown:
+				if selected < len(names)-1 {
+					selected++
+				}
+			}
+		}
+	}
+}
+
 // TcellOpenSettings runs the interactive /settings browser directly on the tcell screen.
 func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
 	if vals == nil {
@@ -348,7 +409,13 @@ func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
 				vals[it.Key] = !b
 			case SettingSelect:
 				if len(it.Options) > 0 {
-					if oIdx := TcellPickOne(s, it.Label, it.Options); oIdx >= 0 {
+					var oIdx int
+					if it.Key == "appearance.theme" {
+						oIdx = TcellPickTheme(s, it.Label, it.Options)
+					} else {
+						oIdx = TcellPickOne(s, it.Label, it.Options)
+					}
+					if oIdx >= 0 {
 						vals[it.Key] = it.Options[oIdx]
 					}
 				}

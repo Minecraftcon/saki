@@ -61,6 +61,11 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}`),
 		},
 		{
+			Name:        "multi_replace_in_file",
+			Description: "Apply one or more exact-text replacements (preserving whitespace) to a file relative to the target root. Fails atomically if any target is not found.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"replacements":{"type":"array","items":{"type":"object","properties":{"target":{"type":"string"},"replacement":{"type":"string"}},"required":["target","replacement"]}}},"required":["path","replacements"]}`),
+		},
+		{
 			Name:        "list_dir",
 			Description: "List files and directories at a path relative to the target root.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
@@ -156,6 +161,58 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		}
 		return fmt.Sprintf("wrote %d bytes to %s", len(p.Content), p.Path), nil
 
+	case "multi_replace_in_file":
+		var p struct {
+			Path         string `json:"path"`
+			Replacements []struct {
+				Target      string `json:"target"`
+				Replacement string `json:"replacement"`
+			} `json:"replacements"`
+		}
+		if err := json.Unmarshal(args, &p); err != nil {
+			return "", err
+		}
+		if len(p.Replacements) == 0 {
+			return "", fmt.Errorf("no replacements provided")
+		}
+		full, err := l.resolve(p.Path)
+		if err != nil {
+			return "", err
+		}
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			return "", err
+		}
+		content := string(raw)
+		var missing []int
+		for i, rep := range p.Replacements {
+			if rep.Target == "" || !strings.Contains(content, rep.Target) {
+				missing = append(missing, i+1)
+			}
+		}
+		if len(missing) > 0 {
+			return "", fmt.Errorf("replacement target(s) not found (no edits applied): %v", missing)
+		}
+		total := 0
+		var diffBuf strings.Builder
+		for i, rep := range p.Replacements {
+			if i > 0 {
+				diffBuf.WriteString("···\n")
+			}
+			count := strings.Count(content, rep.Target)
+			diffBuf.WriteString(buildContextDiff(content, rep.Target, rep.Replacement, 2))
+			content = strings.ReplaceAll(content, rep.Target, rep.Replacement)
+			total += count
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			return "", err
+		}
+		out := fmt.Sprintf("applied %d replacement(s) in %s", total, p.Path)
+		if d := strings.TrimSpace(diffBuf.String()); d != "" {
+			out += "\n---diff---\n" + d
+		}
+		return out, nil
+
 	case "list_dir":
 		var p struct {
 			Path string `json:"path"`
@@ -205,6 +262,42 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 	default:
 		return "", fmt.Errorf("unknown local tool: %s", toolName)
 	}
+}
+
+func buildContextDiff(content, target, replacement string, ctxLines int) string {
+	idx := strings.Index(content, target)
+	if idx < 0 {
+		return ""
+	}
+	beforeAll := strings.Split(content[:idx], "\n")
+	afterAll := strings.Split(content[idx+len(target):], "\n")
+	targetLine := len(beforeAll) // 1-based line number of match start
+
+	var sb strings.Builder
+	start := len(beforeAll) - ctxLines - 1
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(beforeAll)-1; i++ {
+		fmt.Fprintf(&sb, "  %4d: %s\n", i+1, beforeAll[i])
+	}
+	targetLines := strings.Split(target, "\n")
+	for i, line := range targetLines {
+		fmt.Fprintf(&sb, "- %4d: %s\n", targetLine+i, line)
+	}
+	replLines := strings.Split(replacement, "\n")
+	for i, line := range replLines {
+		fmt.Fprintf(&sb, "+ %4d: %s\n", targetLine+i, line)
+	}
+	end := ctxLines + 1
+	if end > len(afterAll) {
+		end = len(afterAll)
+	}
+	afterLine := targetLine + len(targetLines)
+	for i := 1; i < end; i++ {
+		fmt.Fprintf(&sb, "  %4d: %s\n", afterLine+i-1, afterAll[i])
+	}
+	return sb.String()
 }
 
 func describeFile(path string, probe []byte) string {

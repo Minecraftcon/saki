@@ -6,7 +6,10 @@ import (
 	"strings"
 )
 
-const mutedRed = "\033[31m"
+const (
+	mutedRed   = "\033[31m"
+	mutedGreen = "\033[32m"
+)
 
 type toolviewModule struct{}
 
@@ -33,6 +36,8 @@ func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 		return fmt.Sprintf("  %s·%s %sReading%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "write_file":
 		return fmt.Sprintf("  %s·%s %sWriting%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
+	case "multi_replace_in_file":
+		return fmt.Sprintf("  %s·%s %sEditing%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "list_dir":
 		return fmt.Sprintf("  %s·%s %sListing%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "run_command":
@@ -46,6 +51,16 @@ func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 
 // FormatToolResult returns a compact or verbose line for a tool result.
 func FormatToolResult(name string, args json.RawMessage, result string, verbose bool) string {
+	return FormatToolResultThemed(name, args, result, verbose, ThemeByName("default"))
+}
+
+// FormatToolResultThemed renders a tool result styled with the active theme (including diffs).
+func FormatToolResultThemed(name string, args json.RawMessage, result string, verbose bool, t Theme) string {
+	return FormatToolResultBlock(name, args, result, verbose, t, 80)
+}
+
+// FormatToolResultBlock renders a tool result with block-aligned diffs fitted to width.
+func FormatToolResultBlock(name string, args json.RawMessage, result string, verbose bool, t Theme, width int) string {
 	if name == "set_session_name" || name == "finish_response" {
 		return ""
 	}
@@ -69,6 +84,54 @@ func FormatToolResult(name string, args json.RawMessage, result string, verbose 
 		return fmt.Sprintf("  %s·%s Read %s%s%s %sL1-%d%s\n", Dim, Reset, Dim, target, Reset, Dim, n, Reset)
 	case "write_file":
 		return fmt.Sprintf("  %s·%s Wrote %s%s%s\n", Dim, Reset, Dim, target, Reset)
+	case "multi_replace_in_file":
+		if strings.HasPrefix(result, "error: ") {
+			return fmt.Sprintf("  %s× Edit failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
+		}
+		innerW := width - 6
+		if innerW < 24 {
+			innerW = 24
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("  %s┌─%s Edited %s%s%s\n", t.Dim, Reset, t.Accent, target, Reset))
+		if _, diff, ok := strings.Cut(result, "\n---diff---\n"); ok && diff != "" {
+			lines := strings.Split(diff, "\n")
+			const maxDiffLines = 20
+			omitted := 0
+			if !verbose && len(lines) > maxDiffLines {
+				omitted = len(lines) - maxDiffLines
+				lines = lines[:maxDiffLines]
+			}
+			for _, line := range lines {
+				if line == "···" {
+					divider := strings.Repeat("·", innerW)
+					sb.WriteString(fmt.Sprintf("  %s│%s %s%s%s\n", t.Dim, Reset, t.Dim, divider, Reset))
+					continue
+				}
+				rs := []rune(line)
+				if len(rs) > innerW {
+					line = string(rs[:innerW-1]) + "…"
+					rs = []rune(line)
+				}
+				pad := ""
+				if len(rs) < innerW {
+					pad = strings.Repeat(" ", innerW-len(rs))
+				}
+				switch {
+				case strings.HasPrefix(line, "- "):
+					sb.WriteString(fmt.Sprintf("  %s│%s %s%s%s%s%s\n", t.Dim, Reset, t.DiffDelBg, t.DiffDelFg, line, pad, Reset))
+				case strings.HasPrefix(line, "+ "):
+					sb.WriteString(fmt.Sprintf("  %s│%s %s%s%s%s%s\n", t.Dim, Reset, t.DiffAddBg, t.DiffAddFg, line, pad, Reset))
+				default:
+					sb.WriteString(fmt.Sprintf("  %s│%s %s%s%s%s\n", t.Dim, Reset, t.Dim, line, pad, Reset))
+				}
+			}
+			if omitted > 0 {
+				sb.WriteString(fmt.Sprintf("  %s│ … (%d more lines)%s\n", t.Dim, omitted, Reset))
+			}
+		}
+		sb.WriteString(fmt.Sprintf("  %s└%s\n", t.Dim, strings.Repeat("─", innerW+1)+Reset))
+		return sb.String()
 	case "list_dir":
 		return fmt.Sprintf("  %s·%s Listed %s%s%s\n", Dim, Reset, Dim, target, Reset)
 	case "run_command":

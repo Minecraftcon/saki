@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,6 +66,7 @@ type app struct {
 	ui              *components.Manager
 	sv              *components.ScreenView
 	settingsVals    map[string]any
+	theme           components.Theme
 	customProviders map[string]config.CustomProvider
 	activeProvName  string
 	sessionID       string
@@ -103,6 +105,10 @@ func Run(ctx context.Context, opts Options) error {
 	if v, ok := settingsVals["tools.verbose"].(bool); ok {
 		opts.Verbose = v
 	}
+	activeTheme := components.ThemeByName("default")
+	if name, ok := settingsVals["appearance.theme"].(string); ok && name != "" {
+		activeTheme = components.ThemeByName(name)
+	}
 	if opts.Models == nil {
 		opts.Models = config.DefaultModels()
 	}
@@ -118,16 +124,14 @@ func Run(ctx context.Context, opts Options) error {
 		ui:              ui,
 		sv:              sv,
 		settingsVals:    settingsVals,
+		theme:           activeTheme,
 		customProviders: customProviders,
 		activeProvName:  activeProvName,
 		sessionID:       fmt.Sprintf("tui-%d", time.Now().Unix()),
 	}
+	ap.applySettings()
 
 	a := opts.Agent
-	ap.appendTranscript(fmt.Sprintf("%ssaki%s %s(%s/%s · %d target(s) · %d tool(s))%s\n",
-		bold, reset, dim, a.ProviderName(), a.Model(), len(a.Registry().Targets()), len(a.Registry().Tools()), reset))
-	ap.appendTranscript(fmt.Sprintf("%sType / for commands%s\n\n", dim, reset))
-
 	if opts.SessionID != "" {
 		sess := a.GetOrCreateSession(opts.SessionID)
 		ap.sessionID = sess.ID
@@ -193,6 +197,7 @@ func Run(ctx context.Context, opts Options) error {
 			switch e := ev.(type) {
 			case *tcell.EventResize:
 				sv.Screen.Sync()
+				ap.recompose()
 				ap.draw()
 
 			case *tcell.EventMouse:
@@ -228,25 +233,38 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	case "assistant_delta":
 		ap.streaming = true
 		ap.streamBuf.WriteString(ev.Content)
+	case "tool_batch":
+		ap.toolCount = ev.BatchSize
+		ap.statusMsg = fmt.Sprintf("Preparing toolcalls (%d)", ev.BatchSize)
 	case "tool_call":
 		if ev.ToolCall != nil {
 			ap.lastArgs = ev.ToolCall.Arguments
 		}
 		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" {
-			ap.toolCount++
-			ap.statusMsg = fmt.Sprintf("Preparing toolcalls (%d)", ap.toolCount)
 			if ap.opts.Verbose {
 				ap.appendTranscript(ap.ui.ToolCall(ev.ToolName, ap.lastArgs, true))
 			}
 		}
 	case "tool_result":
-		ap.appendTranscript(ap.ui.ToolResult(ev.ToolName, ap.lastArgs, ev.ToolResult, ap.opts.Verbose))
-		ap.statusMsg = ""
+		w, _ := ap.sv.Screen.Size()
+		ap.appendTranscript(components.FormatToolResultBlock(ev.ToolName, ap.lastArgs, ev.ToolResult, ap.opts.Verbose, ap.theme, w))
+		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ap.toolCount > 0 {
+			ap.toolCount--
+		}
+		if ap.toolCount <= 0 {
+			ap.statusMsg = ""
+		} else {
+			ap.statusMsg = fmt.Sprintf("Preparing toolcalls (%d)", ap.toolCount)
+		}
 	case "assistant":
 		ap.streaming = false
 		ap.streamBuf.Reset()
-		w, _ := ap.sv.Screen.Size()
-		ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ap.ui.MarkdownWidth(ev.Content, w)))
+		if ap.markdownEnabled() {
+			w, _ := ap.sv.Screen.Size()
+			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ap.ui.MarkdownWidth(ev.Content, w)))
+		} else {
+			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ev.Content))
+		}
 	case "retry":
 		ap.appendTranscript(fmt.Sprintf("%s%s: %s%s\n", dim, ev.Content, ev.Error, reset))
 		ap.statusMsg = ev.Content
@@ -263,9 +281,25 @@ func (ap *app) draw() {
 		w = 80
 	}
 
-	transcript := ap.transcript.String()
+	a := ap.opts.Agent
+	info := []string{
+		"",
+		fmt.Sprintf("%s%s%s", ap.theme.Bold, ap.activeProvName, reset),
+		fmt.Sprintf("%s%s%s", ap.theme.Dim, a.Model(), reset),
+		fmt.Sprintf("%s%s · %s%s", ap.theme.Dim,
+			plural(len(a.Registry().Targets()), "target", "targets"),
+			plural(len(a.Registry().Tools()), "tool", "tools"), reset),
+		fmt.Sprintf("%sType / for commands%s", ap.theme.Dim, reset),
+	}
+	header := components.RenderBanner(ap.theme, w, info)
+
+	transcript := header + ap.transcript.String()
 	if ap.streaming && ap.streamBuf.Len() > 0 {
-		transcript += "\n" + ap.streamBuf.String()
+		if ap.markdownEnabled() {
+			transcript += "\n" + ap.ui.MarkdownWidth(ap.streamBuf.String(), w)
+		} else {
+			transcript += "\n" + ap.streamBuf.String()
+		}
 	}
 
 	var promptRows [][]components.StyledCell
@@ -280,8 +314,14 @@ func (ap *app) draw() {
 		if label == "" {
 			label = playfulStatuses[(ap.spinTick/20)%len(playfulStatuses)]
 		}
-		promptRows = [][]components.StyledCell{
-			components.ParseANSILine(fmt.Sprintf("%s%s %s%s", dim, brailleFrames[ap.spinFrame%len(brailleFrames)], label, reset), ap.sv.BaseStyle),
+		if ap.spinnerEnabled() {
+			promptRows = [][]components.StyledCell{
+				components.ParseANSILine(fmt.Sprintf("%s %s", ap.theme.Gradient(brailleFrames[ap.spinFrame%len(brailleFrames)]), ap.theme.Dim+label+reset), ap.sv.BaseStyle),
+			}
+		} else {
+			promptRows = [][]components.StyledCell{
+				components.ParseANSILine(ap.theme.Dim+label+reset, ap.sv.BaseStyle),
+			}
 		}
 		if ap.ctrlCHint {
 			addExtra(fmt.Sprintf("%s(Ctrl + C to exit)%s", dim, reset))
@@ -292,16 +332,24 @@ func (ap *app) draw() {
 	} else {
 		// Build wrapped prompt rows and locate cursor
 		promptText := "> " + string(ap.buf)
-		promptRows = components.WrapStyledLines(promptText, w, ap.sv.BaseStyle)
-		if len(promptRows) == 0 {
-			promptRows = [][]components.StyledCell{nil}
+		innerRows := components.WrapStyledLines(promptText, w, ap.sv.BaseStyle)
+		if len(innerRows) == 0 {
+			innerRows = [][]components.StyledCell{nil}
 		}
 		// Bold the leading "> "
-		for i := 0; i < 2 && i < len(promptRows[0]); i++ {
-			promptRows[0][i].Style = promptRows[0][i].Style.Bold(true)
+		for i := 0; i < 2 && i < len(innerRows[0]); i++ {
+			innerRows[0][i].Style = innerRows[0][i].Style.Bold(true)
 		}
 
-		// Compute cursor row/col across newlines and wrapping
+		// Frame the prompt between two thin gradient horizontal rules
+		rule := components.ParseANSILine(ap.theme.Gradient(strings.Repeat("─", w)), ap.sv.BaseStyle)
+		promptRows = make([][]components.StyledCell, 0, len(innerRows)+2)
+		promptRows = append(promptRows, rule)
+		promptRows = append(promptRows, innerRows...)
+		promptRows = append(promptRows, rule)
+
+		// Compute cursor row/col across newlines and wrapping (+1 for top rule)
+		curRow = 1
 		for i := 0; i < ap.cursor && i < len(ap.buf); i++ {
 			if ap.buf[i] == '\n' {
 				curRow++
@@ -497,6 +545,12 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		}
 		return false
 
+	case tcell.KeyCtrlJ:
+		ap.buf = append(ap.buf[:ap.cursor], append([]rune{'\n'}, ap.buf[ap.cursor:]...)...)
+		ap.cursor++
+		ap.cmdSel = 0
+		return false
+
 	case tcell.KeyEnter:
 		if e.Modifiers()&tcell.ModAlt != 0 {
 			ap.buf = append(ap.buf[:ap.cursor], append([]rune{'\n'}, ap.buf[ap.cursor:]...)...)
@@ -529,7 +583,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 			return ap.handleSlash(val)
 		}
 
-		ap.appendTranscript(fmt.Sprintf("%s> %s%s\n", bold, reset, val))
+		ap.appendTranscript(ap.formatUserBlock(val))
 		ap.running = true
 		ap.toolCount = 0
 		ap.statusMsg = ""
@@ -546,6 +600,12 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 
 	case tcell.KeyRune:
 		r := e.Rune()
+		if e.Modifiers()&tcell.ModAlt != 0 && (r == 'm' || r == 'M' || r == '\r' || r == '\n') {
+			ap.buf = append(ap.buf[:ap.cursor], append([]rune{'\n'}, ap.buf[ap.cursor:]...)...)
+			ap.cursor++
+			ap.cmdSel = 0
+			return false
+		}
 		ap.buf = append(ap.buf[:ap.cursor], append([]rune{r}, ap.buf[ap.cursor:]...)...)
 		ap.cursor++
 		ap.cmdSel = 0
@@ -586,9 +646,7 @@ func (ap *app) handleSlash(cmd string) bool {
 		ap.appendTranscript("\n")
 	case "/settings":
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
-		if v, ok := ap.settingsVals["tools.verbose"].(bool); ok {
-			ap.opts.Verbose = v
-		}
+		ap.applySettings()
 	case "/models":
 		ap.pickModel()
 	case "/provider":
@@ -797,6 +855,15 @@ func (ap *app) pickProvider() {
 	}
 }
 
+func (ap *app) recompose() {
+	sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID)
+	if len(sess.Messages) <= 1 {
+		return
+	}
+	ap.transcript.Reset()
+	ap.replaySession(sess)
+}
+
 func (ap *app) replaySession(sess *agent.Session) {
 	toolResults := make(map[string]string)
 	for _, m := range sess.Messages {
@@ -807,7 +874,7 @@ func (ap *app) replaySession(sess *agent.Session) {
 	for _, m := range sess.Messages {
 		switch m.Role {
 		case llm.RoleUser:
-			ap.appendTranscript(fmt.Sprintf("%s> %s%s\n\n", bold, reset, m.Content))
+			ap.appendTranscript(ap.formatUserBlock(m.Content))
 		case llm.RoleAssistant:
 			if m.Content != "" {
 				w, _ := ap.sv.Screen.Size()
@@ -817,10 +884,66 @@ func (ap *app) replaySession(sess *agent.Session) {
 				if ap.opts.Verbose {
 					ap.appendTranscript(ap.ui.ToolCall(tc.Name, tc.Arguments, true))
 				}
-				ap.appendTranscript(ap.ui.ToolResult(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose))
+				w, _ := ap.sv.Screen.Size()
+				ap.appendTranscript(components.FormatToolResultBlock(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.theme, w))
 			}
 		}
 	}
+}
+
+func (ap *app) applySettings() {
+	if v, ok := ap.settingsVals["tools.verbose"].(bool); ok {
+		ap.opts.Verbose = v
+	}
+	if name, ok := ap.settingsVals["appearance.theme"].(string); ok && name != "" {
+		ap.theme = components.ThemeByName(name)
+	}
+	if mt, ok := ap.settingsVals["agent.max_turns"].(string); ok {
+		if n, err := strconv.Atoi(mt); err == nil {
+			ap.opts.Agent.SetMaxTurns(n)
+		}
+	}
+}
+
+func (ap *app) markdownEnabled() bool {
+	if v, ok := ap.settingsVals["markdown.enabled"].(bool); ok {
+		return v
+	}
+	return true
+}
+
+func (ap *app) spinnerEnabled() bool {
+	if v, ok := ap.settingsVals["spinner.enabled"].(bool); ok {
+		return v
+	}
+	return true
+}
+
+func plural(n int, singular, pluralForm string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, singular)
+	}
+	return fmt.Sprintf("%d %s", n, pluralForm)
+}
+
+func (ap *app) formatUserBlock(text string) string {
+	var sb strings.Builder
+	sb.WriteByte('\n')
+	for i, line := range strings.Split(text, "\n") {
+		if i == 0 {
+			sb.WriteString(ap.theme.Bold)
+			sb.WriteString("> ")
+			sb.WriteString(reset)
+		} else {
+			sb.WriteString("  ")
+		}
+		sb.WriteString(ap.theme.Accent)
+		sb.WriteString(line)
+		sb.WriteString(reset)
+		sb.WriteByte('\n')
+	}
+	sb.WriteByte('\n')
+	return sb.String()
 }
 
 func filterCommands(prefix string) []slashCommand {

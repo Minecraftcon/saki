@@ -8,7 +8,7 @@ import (
 
 	"saki/internal/agent"
 	"saki/internal/config"
-	"saki/internal/tui/components"
+	"saki/internal/settings"
 )
 
 // Server exposes saki over HTTP/REST and Server-Sent Events (SSE).
@@ -34,6 +34,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/settings", s.handleGetSettings)
 	s.mux.HandleFunc("POST /v1/settings", s.handlePostSettings)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
+	s.mux.HandleFunc("POST /v1/models", s.handleSetModel)
 	s.mux.HandleFunc("GET /v1/providers", s.handleProviders)
 	s.mux.HandleFunc("POST /v1/chat", s.handleChat)
 }
@@ -74,20 +75,33 @@ func (s *Server) handleTargets(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleSessions(w http.ResponseWriter, _ *http.Request) {
 	sessions := s.agent.ListSessions()
+	if st := s.agent.Store(); st != nil {
+		if saved, err := st.List(); err == nil {
+			seen := make(map[string]bool, len(sessions))
+			for _, sess := range sessions {
+				seen[sess.ID] = true
+			}
+			for _, sess := range saved {
+				if !seen[sess.ID] {
+					sessions = append(sessions, sess)
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
-	mgr := components.NewManager()
-	cats := mgr.Settings.Categories()
-	schema := make(map[string][]components.SettingItem, len(cats))
+	reg := settings.NewRegistry()
+	cats := reg.Categories()
+	schema := make(map[string][]settings.Item, len(cats))
 	for _, c := range cats {
-		schema[c] = mgr.Settings.ByCategory(c)
+		schema[c] = reg.ByCategory(c)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"categories": cats,
 		"schema":     schema,
-		"values":     components.LoadSettings(),
+		"values":     settings.Load(),
 	})
 }
 
@@ -97,11 +111,11 @@ func (s *Server) handlePostSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	vals := components.LoadSettings()
+	vals := settings.Load()
 	for k, v := range updates {
 		vals[k] = v
 	}
-	if err := components.SaveSettings(vals); err != nil {
+	if err := settings.Save(vals); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -114,6 +128,27 @@ func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 		"active_provider": s.agent.ProviderName(),
 		"active_model":    s.agent.Model(),
 		"models":          models,
+	})
+}
+
+func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "model is required"})
+		return
+	}
+	s.agent.SetModel(model)
+	_ = config.SaveState(config.State{Provider: s.agent.ProviderName(), Model: model})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"active_provider": s.agent.ProviderName(),
+		"active_model":    s.agent.Model(),
 	})
 }
 

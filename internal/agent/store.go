@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"saki/internal/llm"
 )
 
 // SessionState stores per-session metadata (provider, model, target).
@@ -70,6 +72,58 @@ func (s *SessionStore) ensureDir(sess *Session) (string, error) {
 	return dir, nil
 }
 
+const (
+	diffSep     = "\n---diff---\n"
+	diffFileSep = "\n---diff-file---\n"
+	diffSpillAt = 2048
+)
+
+// spillLargeDiffs writes large inline tool diffs to <dir>/diffs/<id>.diff so session.json stays lean.
+// It also acts as a migrator for older sessions that stored huge diffs inline.
+func spillLargeDiffs(dir string, sess *Session) {
+	diffsDir := filepath.Join(dir, "diffs")
+	for i := range sess.Messages {
+		m := &sess.Messages[i]
+		if m.Role != "tool" {
+			continue
+		}
+		prefix, diff, ok := strings.Cut(m.Content, diffSep)
+		if !ok || len(diff) < diffSpillAt {
+			continue
+		}
+		if err := os.MkdirAll(diffsDir, 0o755); err != nil {
+			continue
+		}
+		name := slugify(m.ToolCallID)
+		if name == "session" {
+			name = fmt.Sprintf("diff-%d", i)
+		}
+		rel := filepath.Join("diffs", name+".diff")
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(diff), 0o644); err == nil {
+			m.Content = prefix + diffFileSep + rel
+		}
+	}
+}
+
+// hydrateDiffs restores spilled diff files into memory when loading a session.
+func hydrateDiffs(dir string, sess *Session) {
+	for i := range sess.Messages {
+		m := &sess.Messages[i]
+		if m.Role != "tool" {
+			continue
+		}
+		prefix, rel, ok := strings.Cut(m.Content, diffFileSep)
+		if !ok {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, strings.TrimSpace(rel)))
+		if err != nil {
+			continue
+		}
+		m.Content = prefix + diffSep + string(data)
+	}
+}
+
 // Save writes session.json and state.json to the session's directory.
 func (s *SessionStore) Save(sess *Session) error {
 	if s == nil || sess == nil {
@@ -79,7 +133,12 @@ func (s *SessionStore) Save(sess *Session) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(sess, "", "  ")
+	// Work on a shallow copy of Messages so in-memory diffs stay hydrated.
+	clone := *sess
+	clone.Messages = append([]llm.Message(nil), sess.Messages...)
+	spillLargeDiffs(dir, &clone)
+
+	data, err := json.MarshalIndent(&clone, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -119,6 +178,7 @@ func (s *SessionStore) List() ([]*Session, error) {
 		}
 		sess.Dir = filepath.Dir(path)
 		sess.ScratchDir = filepath.Join(sess.Dir, "scratch")
+		hydrateDiffs(sess.Dir, &sess)
 		out = append(out, &sess)
 		return nil
 	})
@@ -146,6 +206,7 @@ func (s *SessionStore) FindByID(id string) (*Session, error) {
 		if sess.ID == id || (len(id) >= 4 && strings.HasPrefix(sess.ID, id)) {
 			sess.Dir = filepath.Dir(path)
 			sess.ScratchDir = filepath.Join(sess.Dir, "scratch")
+			hydrateDiffs(sess.Dir, &sess)
 			found = &sess
 			return filepath.SkipAll
 		}

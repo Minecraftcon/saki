@@ -71,3 +71,16 @@ func (r *Registry) Execute(ctx context.Context, toolName string, args json.RawMe
 	}
 	return t.Execute(ctx, toolName, args)
 }
+
+// Close closes any registered targets that implement io.Closer (e.g. MCPTarget).
+func (r *Registry) Close() {
+	r.mu.RLock()
+	targets := make([]Target, len(r.targets))
+	copy(targets, r.targets)
+	r.mu.RUnlock()
+	for _, t := range targets {
+		if c, ok := t.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	}
+}
