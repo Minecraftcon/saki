@@ -26,12 +26,12 @@ func main() {
 	cfg := config.Default()
 
 	var (
-		targetDir string
-		httpURL   string
-		mcpCmd    string
-		provider  string
-		model     string
-		baseURL   string
+		targetDir  string
+		httpURL    string
+		mcpCmd     string
+		provider   string
+		model      string
+		baseURL    string
 		host       string
 		port       int
 		verbose    bool
