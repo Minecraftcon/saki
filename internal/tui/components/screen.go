@@ -141,11 +141,26 @@ func WrapStyledLines(text string, width int, base tcell.Style) [][]StyledCell {
 			}
 			out = append(out, cells[:split])
 			cells = cells[split:]
-			for len(cells) > 0 && split < width && cells[0].R == ' ' {
+			for len(cells) > 0 && cells[0].R == ' ' {
 				cells = cells[1:]
 			}
+			// A remainder of only padding spaces (e.g. the trailing pad
+			// of a diff row that wrapped) is not a line: emitting it
+			// puts a phantom blank row after every wrapped row.
+			blank := true
+			for _, c := range cells {
+				if c.R != ' ' {
+					blank = false
+					break
+				}
+			}
+			if blank {
+				cells = nil
+			}
 		}
-		out = append(out, cells)
+		if cells != nil {
+			out = append(out, cells)
+		}
 	}
 	return out
 }

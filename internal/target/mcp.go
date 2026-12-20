@@ -15,13 +15,14 @@ import (
 
 // MCPTarget connects to a Model Context Protocol (MCP) server over stdio.
 type MCPTarget struct {
-	name   string
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	reader *bufio.Reader
-	mu     sync.Mutex
-	nextID atomic.Int64
-	tools  []llm.ToolDef
+	name      string
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	reader    *bufio.Reader
+	mu        sync.Mutex
+	closeOnce sync.Once
+	nextID    atomic.Int64
+	tools     []llm.ToolDef
 }
 
 // NewMCPTarget spawns an MCP stdio server, initializes it, and discovers its tools.
@@ -57,21 +58,25 @@ func NewMCPTarget(ctx context.Context, name, command string, args ...string) (*M
 	return m, nil
 }
 
-func (m *MCPTarget) Name() string          { return m.name }
-func (m *MCPTarget) Kind() string          { return "mcp" }
-func (m *MCPTarget) Tools() []llm.ToolDef  { return m.tools }
+func (m *MCPTarget) Name() string         { return m.name }
+func (m *MCPTarget) Kind() string         { return "mcp" }
+func (m *MCPTarget) Tools() []llm.ToolDef { return m.tools }
 
-// Close terminates the spawned MCP stdio subprocess.
+// Close terminates the spawned MCP stdio subprocess. It must not take
+// mu: an in-flight call holds mu while blocked reading a reply, so
+// locking here would deadlock shutdown (e.g. Ctrl+C exit) until the
+// server answers. Killing the process EOFs that read instead.
 func (m *MCPTarget) Close() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.stdin != nil {
-		_ = m.stdin.Close()
-	}
-	if m.cmd != nil && m.cmd.Process != nil {
-		return m.cmd.Process.Kill()
-	}
-	return nil
+	var err error
+	m.closeOnce.Do(func() {
+		if m.stdin != nil {
+			_ = m.stdin.Close()
+		}
+		if m.cmd != nil && m.cmd.Process != nil {
+			err = m.cmd.Process.Kill()
+		}
+	})
+	return err
 }
 
 func (m *MCPTarget) call(method string, params any) (json.RawMessage, error) {

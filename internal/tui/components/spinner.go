@@ -37,11 +37,11 @@ var playfulStatuses = []string{
 
 // Spinner renders a non-blocking braille spinner on a single terminal line.
 type Spinner struct {
-	mu      sync.Mutex
-	active  bool
-	msg     string
-	stopCh  chan struct{}
-	doneCh  chan struct{}
+	mu     sync.Mutex
+	active bool
+	msg    string
+	stopCh chan struct{}
+	doneCh chan struct{}
 }
 
 // NewSpinner creates a new Spinner.

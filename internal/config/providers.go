@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -71,9 +72,9 @@ func SaveProviders(providers map[string]CustomProvider) error {
 }
 
 // FetchOpenAIModels queries GET <baseURL>/models and returns sorted model IDs.
-func FetchOpenAIModels(baseURL, apiKey string) ([]string, error) {
+func FetchOpenAIModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
 	url := strings.TrimRight(baseURL, "/") + "/models"
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}

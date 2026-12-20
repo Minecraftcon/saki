@@ -94,7 +94,9 @@ type app struct {
 	histIdx   int
 	cmdSel    int
 	ctrlCHint bool
+	ctrlCAt   time.Time
 	escHint   bool
+	escAt     time.Time
 	expanded  bool
 	pasting   bool
 }
@@ -150,14 +152,30 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	termEvents := make(chan tcell.Event, 32)
-	components.SetOverlayEventSource(func() tcell.Event { return <-termEvents })
+	// Overlays run synchronously on this goroutine and block in the
+	// event source, so the main loop cannot observe ctx.Done() (SIGINT)
+	// while one is open. Return a nil event on cancellation instead;
+	// every overlay treats nil as "abort", unwinding back here where
+	// the loop sees ctx.Done() and restores the terminal.
+	components.SetOverlayEventSource(func() tcell.Event {
+		select {
+		case ev := <-termEvents:
+			return ev
+		case <-ctx.Done():
+			return nil
+		}
+	})
 	go func() {
 		for {
 			ev := sv.Screen.PollEvent()
 			if ev == nil {
 				return
 			}
-			termEvents <- ev
+			select {
+			case termEvents <- ev:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 
@@ -277,6 +295,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 				delete(ap.pendingArgs, ev.ToolCall.ID)
 			}
 		}
+		// Fit diffs to the real terminal width and live Ctrl+O state.
 		w, _ := ap.sv.Screen.Size()
 		ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
 		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" && ap.toolCount > 0 {
@@ -477,16 +496,22 @@ func isCtrlC(e *tcell.EventKey) bool {
 	return false
 }
 
+// hintWindow is how long a first Ctrl+C/Esc "press again to confirm"
+// hint stays armed. Without expiry, a lone Ctrl+C now and another one
+// minutes later (meaning to be a first press) exits/cancels suddenly.
+const hintWindow = 2 * time.Second
+
 func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agentDone chan<- error) bool {
 	if isCtrlC(e) {
 		ap.escHint = false
-		if ap.ctrlCHint {
+		if ap.ctrlCHint && time.Since(ap.ctrlCAt) < hintWindow {
 			if ap.runCancel != nil {
 				ap.runCancel()
 			}
 			return true
 		}
 		ap.ctrlCHint = true
+		ap.ctrlCAt = time.Now()
 		return false
 	}
 	ap.ctrlCHint = false
@@ -576,13 +601,14 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 
 	case tcell.KeyEscape:
 		if ap.running {
-			if ap.escHint {
+			if ap.escHint && time.Since(ap.escAt) < hintWindow {
 				ap.escHint = false
 				if ap.runCancel != nil {
 					ap.runCancel()
 				}
 			} else {
 				ap.escHint = true
+				ap.escAt = time.Now()
 			}
 			return false
 		}
@@ -813,7 +839,7 @@ func (ap *app) pickModel() {
 		idx := components.TcellPickOne(ap.sv.Screen, "Select model ("+provName+")", menu)
 		if idx == 0 {
 			cp := ap.customProviders[provName]
-			fetched, ferr := config.FetchOpenAIModels(config.ExpandEnvVars(cp.BaseURL), config.ExpandEnvVars(cp.APIKey))
+			fetched, ferr := config.FetchOpenAIModels(ap.ctx, config.ExpandEnvVars(cp.BaseURL), config.ExpandEnvVars(cp.APIKey))
 			if ferr != nil {
 				ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, ferr, reset))
 				return
@@ -914,7 +940,7 @@ func (ap *app) pickProvider() {
 		ap.customProviders[name] = config.CustomProvider{Name: name, Kind: kind, BaseURL: base, APIKey: key}
 		_ = config.SaveProviders(ap.customProviders)
 
-		fetched, ferr := config.FetchOpenAIModels(config.ExpandEnvVars(base), config.ExpandEnvVars(key))
+		fetched, ferr := config.FetchOpenAIModels(ap.ctx, config.ExpandEnvVars(base), config.ExpandEnvVars(key))
 		if ferr != nil || len(fetched) == 0 {
 			raw, ok := components.TcellField(ap.sv.Screen, name, "Models (comma-separated): ", "")
 			if ok {

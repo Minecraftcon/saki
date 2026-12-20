@@ -115,6 +115,9 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 		s.Show()
 
 		ev := pollOverlayEvent(s)
+		if ev == nil { // ctx cancelled (SIGINT): abort so Run can restore the terminal
+			return -1
+		}
 		switch e := ev.(type) {
 		case *tcell.EventResize:
 			s.Sync()
@@ -234,6 +237,9 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 		s.Show()
 
 		ev := pollOverlayEvent(s)
+		if ev == nil { // ctx cancelled (SIGINT): abort so Run can restore the terminal
+			return nil
+		}
 		switch e := ev.(type) {
 		case *tcell.EventResize:
 			s.Sync()
@@ -303,6 +309,9 @@ func TcellField(s tcell.Screen, title, label, hint string) (string, bool) {
 		s.Show()
 
 		ev := pollOverlayEvent(s)
+		if ev == nil { // ctx cancelled (SIGINT): abort so Run can restore the terminal
+			return "", false
+		}
 		switch e := ev.(type) {
 		case *tcell.EventResize:
 			s.Sync()
@@ -364,6 +373,10 @@ func TcellPickTheme(s tcell.Screen, title string, names []string) int {
 		s.Show()
 
 		ev := pollOverlayEvent(s)
+		if ev == nil { // ctx cancelled (SIGINT): abort so Run can restore the terminal
+			s.SetStyle(tcell.StyleDefault)
+			return -1
+		}
 		switch e := ev.(type) {
 		case *tcell.EventResize:
 			s.Sync()

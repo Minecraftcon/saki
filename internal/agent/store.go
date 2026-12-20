@@ -136,11 +136,21 @@ func (s *SessionStore) Save(sess *Session) error {
 		return err
 	}
 	// Work on a shallow copy of Messages so in-memory diffs stay hydrated.
-	clone := *sess
-	clone.Messages = append([]llm.Message(nil), sess.Messages...)
-	spillLargeDiffs(dir, &clone)
+	clone := &Session{
+		ID:         sess.ID,
+		Name:       sess.Name,
+		TargetDir:  sess.TargetDir,
+		Provider:   sess.Provider,
+		Model:      sess.Model,
+		Dir:        sess.Dir,
+		ScratchDir: sess.ScratchDir,
+		CreatedAt:  sess.CreatedAt,
+		UpdatedAt:  sess.UpdatedAt,
+		Messages:   append([]llm.Message(nil), sess.Messages...),
+	}
+	spillLargeDiffs(dir, clone)
 
-	data, err := json.MarshalIndent(&clone, "", "  ")
+	data, err := json.MarshalIndent(clone, "", "  ")
 	if err != nil {
 		return err
 	}

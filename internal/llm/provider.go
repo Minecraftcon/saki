@@ -41,10 +41,10 @@ type ToolDef struct {
 
 // StreamEvent is emitted during streaming responses.
 type StreamEvent struct {
-	Type      string    `json:"type"` // "delta", "tool_call", "done", "error"
-	Delta     string    `json:"delta,omitempty"`
-	ToolCall  *ToolCall `json:"tool_call,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	Type     string    `json:"type"` // "delta", "tool_call", "done", "error"
+	Delta    string    `json:"delta,omitempty"`
+	ToolCall *ToolCall `json:"tool_call,omitempty"`
+	Error    string    `json:"error,omitempty"`
 }
 
 // ChatRequest is the input to Provider.Chat.

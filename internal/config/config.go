@@ -7,14 +7,14 @@ import (
 
 // Config holds runtime configuration for saki.
 type Config struct {
-	Target      string
-	Provider    string
-	Model       string
-	APIKey      string
-	BaseURL     string
-	Host        string
-	Port        int
-	MaxTurns    int
+	Target       string
+	Provider     string
+	Model        string
+	APIKey       string
+	BaseURL      string
+	Host         string
+	Port         int
+	MaxTurns     int
 	SystemPrompt string
 }
 
