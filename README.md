@@ -43,6 +43,7 @@ go build -o saki ./cmd/saki
 | `-c`, `--continue` | — | — | Continue last session or specific session ID |
 | `-v` | — | `false` | Verbose tool call output |
 | `--daemon` | — | `false` | Run `serve` detached in background |
+| `--unsafe` | `SAKI_UNSAFE` | `false` | **UNSAFE:** disable workspace-root scoping + human-in-the-loop approval — agent reads/writes any path with no prompt (use only in sandboxed/trusted environments) |
 
 API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` (`GOOGLE_API_KEY`). Custom providers also support `{ENV_VAR}` placeholders.
 

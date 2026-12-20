@@ -57,6 +57,7 @@ saki run -v --target . "..."          # passive run with verbose tool output
 | `-c`, `--continue` | — | — | Continue last session (no value) or by ID/prefix |
 | `-v` | — | `false` | Verbose tool output |
 | `--daemon` | — | `false` | Detached `serve` |
+| `--unsafe` | `SAKI_UNSAFE` (`1/true/yes/on`) | `false` | **UNSAFE:** disables workspace-root scoping *and* the HIL outside-write gate — reads/writes anywhere, no prompt, no rules consulted/persisted. Mode gating still applies (writes need edit mode). For sandboxed/trusted runs only; in `serve` mode it exposes the same power to any API caller |
 
 Precedence for provider/model: CLI flag > env var > `state.json` (last selection,
 only when neither flag nor env is set) > built-in default. API key resolution:
@@ -164,6 +165,8 @@ approval gate in `LocalTarget.resolveForWrite`:
 
 Delete rules by editing `workspace_rules.json` (or flip one by re-approving:
 newest `Remember` for a directory replaces its previous decision).
+**`--unsafe` / `SAKI_UNSAFE=1` bypasses this entire section** (and root
+scoping for reads): no prompt, no rule lookup, no hit recording.
 
 ---
 

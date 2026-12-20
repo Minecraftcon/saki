@@ -48,6 +48,14 @@ func stdinOutsideWriteApprover(r *bufio.Reader) target.OutsideWriteApprover {
 	}
 }
 
+func envTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 func main() {
 	cfg := config.Default()
 
@@ -62,6 +70,7 @@ func main() {
 		port       int
 		verbose    bool
 		daemon     bool
+		unsafeFlag bool
 		continueID string
 	)
 
@@ -76,6 +85,7 @@ func main() {
 	fs.IntVar(&port, "port", cfg.Port, "HTTP server port")
 	fs.BoolVar(&verbose, "v", false, "Verbose tool call output")
 	fs.BoolVar(&daemon, "daemon", false, "Run saki serve in the background")
+	fs.BoolVar(&unsafeFlag, "unsafe", false, "UNSAFE: disable workspace scoping + human-in-the-loop; agent may read/write any path (env SAKI_UNSAFE)")
 	fs.StringVar(&continueID, "c", "", "Continue a saved session by ID")
 	fs.StringVar(&continueID, "continue", "", "Continue a saved session by ID")
 	fs.Usage = func() {
@@ -90,6 +100,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  SAKI_BASE_URL   Custom provider base URL\n")
 		fmt.Fprintf(os.Stderr, "  SAKI_TARGET     Local directory target\n")
 		fmt.Fprintf(os.Stderr, "  SAKI_PORT       HTTP server port\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_UNSAFE     1/true/yes/on = --unsafe (disable HIL + workspace scoping)\n")
 	}
 
 	cmd := "tui"
@@ -108,6 +119,10 @@ func main() {
 		filtered = append(filtered, args[i])
 	}
 	_ = fs.Parse(filtered)
+
+	// --unsafe (or SAKI_UNSAFE=1/true/yes/on): disable workspace scoping
+	// and the human-in-the-loop outside-write gate on the local target.
+	unsafeMode := unsafeFlag || envTruthy(os.Getenv("SAKI_UNSAFE"))
 
 	if cmd == "version" {
 		fmt.Printf("saki %s\n", version)
@@ -157,6 +172,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("local target: %v", err)
 		}
+		lt.SetUnsafe(unsafeMode)
 		reg.Register(lt)
 		reg.Register(target.NewWebTarget())
 	}

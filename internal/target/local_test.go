@@ -138,6 +138,68 @@ func TestWriteInsideUnaffectedByApprover(t *testing.T) {
 	}
 }
 
+func TestUnsafeAllowsReadWriteEverywhere(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lt, _, _ := testLocalWithSession(t)
+	lt.SetUnsafe(true)
+	if !lt.Unsafe() {
+		t.Fatal("Unsafe() = false after SetUnsafe(true)")
+	}
+
+	// Approver that would deny must be bypassed entirely.
+	called := false
+	lt.SetOutsideWriteApprover(func(_ context.Context, _ string) OutsideWriteDecision {
+		called = true
+		return DenyOutsideOnce
+	})
+
+	outDir := t.TempDir()
+	outside := filepath.Join(outDir, "file.txt")
+	args, _ := json.Marshal(map[string]any{"path": outside, "content": "unsafe-write"})
+	if _, err := lt.Execute(context.Background(), "write_file", args); err != nil {
+		t.Fatalf("unsafe outside write: %v", err)
+	}
+	if called {
+		t.Error("approver consulted in unsafe mode")
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "unsafe-write" {
+		t.Errorf("outside file content = %q", data)
+	}
+
+	// Reads outside the root also allowed in unsafe mode.
+	args, _ = json.Marshal(map[string]any{"path": outside})
+	out, err := lt.Execute(context.Background(), "read_file", args)
+	if err != nil || out != "unsafe-write" {
+		t.Errorf("unsafe outside read = %q, %v", out, err)
+	}
+
+	// Relative escape (../) allowed too.
+	args, _ = json.Marshal(map[string]any{"path": filepath.Join("..", "unsafe-escape.txt"), "content": "esc"})
+	if _, err := lt.Execute(context.Background(), "write_file", args); err != nil {
+		t.Fatalf("unsafe ../ write: %v", err)
+	}
+	escaped := filepath.Join(filepath.Dir(lt.root), "unsafe-escape.txt")
+	defer os.Remove(escaped)
+	if _, err := os.Stat(escaped); err != nil {
+		t.Errorf("../ write landed at %s: %v", escaped, err)
+	}
+
+	// No persisted rules are consulted or written in unsafe mode.
+	cfgDir, _ := configDirForTest()
+	if _, err := os.Stat(filepath.Join(cfgDir, "workspace_rules.json")); !os.IsNotExist(err) {
+		t.Error("unsafe mode should not persist workspace rules")
+	}
+}
+
+func configDirForTest() (string, error) {
+	// Mirror config.Dir() resolution (UserConfigDir honors XDG_CONFIG_HOME).
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "saki"), nil
+}
+
 func TestCapCommandOutputUnderLimitUnchanged(t *testing.T) {
 	lt, ctx, sessDir := testLocalWithSession(t)
 	out := strings.Repeat("hello\n", 100)

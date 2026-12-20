@@ -129,6 +129,10 @@ type LocalTarget struct {
 	// approverSource labels who granted persisted rules ("tui-quickmenu",
 	// "stdin", …), recorded in workspace_rules.json for audit.
 	approverSource string
+	// unsafe (--unsafe / SAKI_UNSAFE) disables the workspace-root scoping
+	// and the human-in-the-loop outside-write gate entirely: reads and
+	// writes may target any path, no prompt, no rules consulted.
+	unsafe bool
 }
 
 // SetOutsideWriteApprover installs the human-in-the-loop approver consulted
@@ -142,6 +146,13 @@ func (l *LocalTarget) SetOutsideWriteApprover(fn OutsideWriteApprover) {
 func (l *LocalTarget) SetOutsideWriteSource(source string) {
 	l.approverSource = source
 }
+
+// SetUnsafe enables unsafe mode: no workspace-root scoping for reads or
+// writes, and no human-in-the-loop prompt/rules for outside writes.
+func (l *LocalTarget) SetUnsafe(v bool) { l.unsafe = v }
+
+// Unsafe reports whether unsafe mode is on.
+func (l *LocalTarget) Unsafe() bool { return l.unsafe }
 
 // saveFullOutput writes out to the session output folder and returns its path.
 func (l *LocalTarget) saveFullOutput(ctx context.Context, out string) string {
@@ -239,18 +250,14 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 }
 
 func (l *LocalTarget) resolve(rel string) (string, error) {
-	if rel == "" {
-		rel = "."
-	}
-	joined := filepath.Join(l.root, rel)
-	abs, err := filepath.Abs(joined)
+	abs, err := l.absPath(rel)
 	if err != nil {
 		return "", err
 	}
-	if abs != l.root && !strings.HasPrefix(abs, l.root+string(filepath.Separator)) {
-		return "", fmt.Errorf("path escapes target root: %s", rel)
+	if l.unsafe || l.insideRoot(abs) {
+		return abs, nil
 	}
-	return abs, nil
+	return "", fmt.Errorf("path escapes target root: %s", rel)
 }
 
 // absPath resolves rel (relative to the target root, or absolute) to a
@@ -307,8 +314,8 @@ func (l *LocalTarget) resolveForWrite(ctx context.Context, rel string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if l.insideRoot(abs) {
-		return abs, nil
+	if l.unsafe || l.insideRoot(abs) {
+		return abs, nil // unsafe: no HIL prompt, no persisted-rule lookup
 	}
 	switch l.decideOutsideWrite(ctx, abs) {
 	case AllowOutsideOnce, AllowOutsideAlways:
