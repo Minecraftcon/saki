@@ -126,8 +126,11 @@ build_one() {
     mkdir -p "$(dirname -- "$out")"
     cgo="${CGO_ENABLED:-0}"
     vcs_flag=""
-    if [ "$os" = "android" ] || [ "$IS_TERMUX" -eq 1 ]; then
+    if [ "$os" = "android" ] || [ "$IS_TERMUX" -eq 1 ] || [ "$arch" = "arm" ]; then
         vcs_flag="-buildvcs=false"
+    fi
+    if [ "$arch" = "arm" ] && [ -z "${CGO_ENABLED:-}" ]; then
+        cgo=1
     fi
     echo "Building $out (GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo${arm:+ GOARM=$arm}${vcs_flag:+ $vcs_flag})..."
 
