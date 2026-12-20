@@ -37,6 +37,7 @@ Options:
   --all              Build static libc-agnostic binaries into ./dist/ for:
                      linux/amd64, linux/arm64, linux/arm (v7), linux/riscv64, android/arm64
   --install          Install built binary (\$PREFIX/bin on Termux, /usr/local/bin or ~/.local/bin on Linux)
+                     and the saki skill to ~/.agents/skills/saki/SKILL.md (only if missing or differs)
   --test             Run 'go test ./...' before building
   -h, --help         Show this help message
 
@@ -174,6 +175,27 @@ if [ "$INSTALL" = "1" ]; then
     fi
     install -m 755 "$OUTPUT" "$DEST"
     echo "Installed to $DEST"
+
+    # Auto-install the saki skill where the skills loader looks
+    # (~/.agents/skills/<name>/SKILL.md): only when missing or the
+    # existing copy differs from the repo copy, so an up-to-date skill
+    # is left untouched and a stale one is refreshed by reinstalling.
+    SKILL_SRC="$SCRIPT_DIR/skills/saki/SKILL.md"
+    SKILL_DEST="$HOME/.agents/skills/saki/SKILL.md"
+    if [ -f "$SKILL_SRC" ]; then
+        if [ ! -f "$SKILL_DEST" ]; then
+            mkdir -p "$(dirname -- "$SKILL_DEST")"
+            cp "$SKILL_SRC" "$SKILL_DEST"
+            echo "Installed saki skill to $SKILL_DEST"
+        elif cmp -s "$SKILL_SRC" "$SKILL_DEST"; then
+            echo "saki skill already up to date: $SKILL_DEST"
+        else
+            cp "$SKILL_SRC" "$SKILL_DEST"
+            echo "Updated saki skill: $SKILL_DEST"
+        fi
+    else
+        echo "warning: saki skill source not found ($SKILL_SRC); skipping skill install" >&2
+    fi
 fi
 
 echo "Done: $OUTPUT"
