@@ -89,12 +89,20 @@ func FormatToolResultBlock(name string, args json.RawMessage, result string, ver
 		if strings.HasPrefix(result, "error: ") {
 			return fmt.Sprintf("  %s× Edit failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
 		}
+		// Visible row layout: "  │ " + content = innerW+4 cells. Keep the
+		// whole block within the actual terminal width (narrow Termux
+		// screens included); a fixed 80-col assumption wraps every padded
+		// diff row into a content row + phantom blank row.
 		innerW := width - 6
-		if innerW < 24 {
-			innerW = 24
+		if innerW < 8 {
+			innerW = width - 4
+		}
+		if innerW < 1 {
+			innerW = 1
 		}
 		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("  %s┌─%s Edited %s%s%s\n", t.Dim, Reset, t.Accent, target, Reset))
+		headerTarget := clampRunes(target, width-14)
+		sb.WriteString(fmt.Sprintf("  %s┌─%s Edited %s%s%s\n", t.Dim, Reset, t.Accent, headerTarget, Reset))
 		if _, diff, ok := strings.Cut(result, "\n---diff---\n"); ok && diff != "" {
 			lines := strings.Split(diff, "\n")
 			const maxDiffLines = 20
@@ -109,6 +117,11 @@ func FormatToolResultBlock(name string, args json.RawMessage, result string, ver
 					sb.WriteString(fmt.Sprintf("  %s│%s %s%s%s\n", t.Dim, Reset, t.Dim, divider, Reset))
 					continue
 				}
+				// ParseANSILine renders a tab as 4 cells and drops \r, so
+				// normalize before measuring/truncating/padding --
+				// otherwise tabbed (e.g. Go) lines overflow innerW and
+				// wrap into a spurious blank continuation row.
+				line = strings.ReplaceAll(strings.TrimSuffix(line, "\r"), "\t", "    ")
 				rs := []rune(line)
 				if len(rs) > innerW {
 					line = string(rs[:innerW-1]) + "…"
@@ -182,7 +195,7 @@ func extractLineRange(args json.RawMessage) string {
 
 func clampRunes(s string, max int) string {
 	if max <= 0 {
-		return s
+		return ""
 	}
 	rs := []rune(s)
 	if len(rs) <= max {
