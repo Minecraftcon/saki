@@ -42,18 +42,10 @@ func syncWebSettings(vals map[string]any) {
 	_ = config.SaveWebConfig(cfg)
 }
 
-type webSettingsModule struct{}
-
-func (webSettingsModule) Name() string { return "web" }
-func (webSettingsModule) Settings() []SettingItem {
-	return []SettingItem{
-		{Key: "web.search_provider", Label: "Search provider", Category: "Web", Kind: SettingSelect, Options: []string{"duckduckgo", "tinyfish", "tavily", "brave"}, Default: "duckduckgo"},
-		{Key: "web.fetch_provider", Label: "Fetch provider", Category: "Web", Kind: SettingSelect, Options: []string{"direct", "tinyfish"}, Default: "direct"},
-		{Key: "web.tinyfish_key", Label: "TinyFish API key", Category: "Web", Kind: SettingString, Default: ""},
-		{Key: "web.tavily_key", Label: "Tavily API key", Category: "Web", Kind: SettingString, Default: ""},
-		{Key: "web.brave_key", Label: "Brave API key", Category: "Web", Kind: SettingString, Default: ""},
-	}
-}
+// Web settings are intentionally NOT registered here: they have their own
+// dedicated /web menu (tui.editWeb) operating on web.json directly. The
+// web.* keys in settings.json are kept as a mirror by syncWebSettings and
+// by the /web menu itself.
 
 type extraToolsModule struct{}
 
@@ -87,7 +79,6 @@ func (extraAgentModule) Settings() []SettingItem {
 }
 
 func init() {
-	RegisterModule(webSettingsModule{})
 	RegisterModule(extraToolsModule{})
 	RegisterModule(extraAppearanceModule{})
 	RegisterModule(extraAgentModule{})

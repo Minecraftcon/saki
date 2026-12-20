@@ -1,10 +1,28 @@
 package components
 
 import (
+	"strings"
 	"testing"
 
 	"saki/internal/config"
 )
+
+// Web has its own /web menu; it must not reappear in the generic
+// /settings registry (which would create a second, conflicting editor).
+func TestWebNotInSettingsRegistry(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m := NewManager()
+	for _, cat := range m.Settings.Categories() {
+		if cat == "Web" {
+			t.Fatal("/settings registry still has a Web category; web belongs to the /web menu")
+		}
+		for _, it := range m.Settings.ByCategory(cat) {
+			if strings.HasPrefix(it.Key, "web.") {
+				t.Fatalf("setting %q leaked into /settings category %q", it.Key, cat)
+			}
+		}
+	}
+}
 
 func TestSyncWebSettings(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
