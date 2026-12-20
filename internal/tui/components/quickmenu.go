@@ -24,6 +24,54 @@ type QuickMenu interface {
 	HandleKey(e *tcell.EventKey) (consumed bool, done bool)
 }
 
+// VisionQuickMenu renders a compact inline multimodal/vision toggle under the chatbox.
+type VisionQuickMenu struct {
+	Pos      QuickMenuPosition
+	Model    string
+	Enabled  bool
+	OnAction func(action string, state *VisionQuickMenu)
+}
+
+func (m *VisionQuickMenu) Name() string                { return "vision" }
+func (m *VisionQuickMenu) Position() QuickMenuPosition { return m.Pos }
+
+func (m *VisionQuickMenu) Render(t Theme, width int) []string {
+	check := " "
+	title := t.Dim + "Vision" + Reset
+	boxColor := t.Dim
+	if m.Enabled {
+		check = "x"
+		title = t.Gradient("Vision")
+		boxColor = t.Accent
+	}
+	header := fmt.Sprintf("  %s  %s[%s%s%s]%s  %smodel: %s%s",
+		title, t.Border, boxColor, check, t.Border, Reset, t.Dim, m.Model, Reset,
+	)
+	hint := fmt.Sprintf("  %sSpace: toggle multimodal · Enter: save · Esc: close%s", t.Dim, Reset)
+	return []string{header, hint}
+}
+
+func (m *VisionQuickMenu) HandleKey(e *tcell.EventKey) (consumed bool, done bool) {
+	switch e.Key() {
+	case tcell.KeyEscape, tcell.KeyCtrlC:
+		if m.OnAction != nil {
+			m.OnAction("cancel", m)
+		}
+		return true, true
+	case tcell.KeyEnter:
+		if m.OnAction != nil {
+			m.OnAction("save", m)
+		}
+		return true, true
+	case tcell.KeyRune:
+		if e.Rune() == ' ' {
+			m.Enabled = !m.Enabled
+			return true, false
+		}
+	}
+	return false, false
+}
+
 // ReasoningQuickMenu renders a compact inline reasoning meter directly under
 // (or above) the chatbox. When Enabled is false, the meter is grayed out.
 type ReasoningQuickMenu struct {

@@ -3,6 +3,7 @@ package target
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -23,7 +24,20 @@ type ctxKey string
 const (
 	scratchDirKey ctxKey = "saki_scratch_dir"
 	cmdOutputKey  ctxKey = "saki_cmd_output"
+	multimodalKey ctxKey = "saki_multimodal"
 )
+
+// WithMultimodal enables image reading in read_file for vision-capable models.
+func WithMultimodal(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, multimodalKey, enabled)
+}
+
+func multimodalFromContext(ctx context.Context) bool {
+	if v, ok := ctx.Value(multimodalKey).(bool); ok {
+		return v
+	}
+	return false
+}
 
 // WithCommandOutput attaches a live output callback for run_command PTY streaming.
 func WithCommandOutput(ctx context.Context, fn func(chunk string)) context.Context {
@@ -144,6 +158,14 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		data, err := os.ReadFile(full)
 		if err != nil {
 			return "", err
+		}
+		if multimodalFromContext(ctx) && isImageExt(full) {
+			const maxImgBytes = 10 * 1024 * 1024
+			if len(data) <= maxImgBytes {
+				mime := imageMIME(full)
+				name := filepath.Base(full)
+				return fmt.Sprintf("\x00IMAGE:%s:%s:%s\x00", mime, name, base64.StdEncoding.EncodeToString(data)), nil
+			}
 		}
 		probe := data
 		if len(probe) > 512 {
@@ -572,6 +594,27 @@ func runGrepSearch(ctx context.Context, root, query string, caseInsensitive bool
 		res = res[:maxBytes] + "\n... (truncated)"
 	}
 	return res, nil
+}
+
+func isImageExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return true
+	}
+	return false
+}
+
+func imageMIME(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	default:
+		return "image/png"
+	}
 }
 
 func describeFile(path string, probe []byte) string {

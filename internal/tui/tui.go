@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +35,7 @@ var commands = []slashCommand{
 	{name: "/models", desc: "switch active model"},
 	{name: "/provider", desc: "switch LLM provider"},
 	{name: "/reasoning", desc: "configure reasoning controls"},
+	{name: "/vision", desc: "toggle multimodal image support"},
 	{name: "/sessions", desc: "list and resume sessions"},
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
@@ -120,11 +123,12 @@ type app struct {
 	ctrlCAt   time.Time
 	escHint   bool
 	escAt     time.Time
-	expanded    bool
-	pasting     bool
-	pasteStart  int
-	pasteEnd    int
-	activeQuick components.QuickMenu
+	expanded      bool
+	pasting       bool
+	pasteStart    int
+	pasteEnd      int
+	activeQuick   components.QuickMenu
+	pendingImages []llm.ImagePart
 }
 
 // Run starts the tcell v2 terminal UI with alternate screen buffer, mouse scrollback, and natural inline flow.
@@ -906,13 +910,15 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		ap.statusMsg = ""
 		runCtx, runCancel := context.WithCancel(ap.ctx)
 		ap.runCancel = runCancel
-		go func(prompt string) {
+		imgs := ap.pendingImages
+		ap.pendingImages = nil
+		go func(prompt string, attached []llm.ImagePart) {
 			defer runCancel()
-			_, err := ap.opts.Agent.Run(runCtx, ap.sessionID, prompt, func(ev agent.Event) {
+			_, err := ap.opts.Agent.RunWithImages(runCtx, ap.sessionID, prompt, attached, func(ev agent.Event) {
 				agentEvents <- agentEvMsg{ev: ev}
 			})
 			agentDone <- err
-		}(val)
+		}(val, imgs)
 		return false
 
 	case tcell.KeyRune:
@@ -965,6 +971,9 @@ func (ap *app) handleSlash(cmd string) bool {
 		ap.editReasoning()
 		ap.recompose()
 		ap.sv.Screen.Sync()
+		return false
+	case "/vision":
+		ap.editVision()
 		return false
 	case "/settings":
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
@@ -1182,6 +1191,62 @@ func (ap *app) pickProvider() {
 			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[mIdx], reset))
 		}
 	}
+}
+
+func (ap *app) editVision() {
+	cfg, _ := config.LoadCapabilities()
+	model := ap.opts.Agent.Model()
+	ap.activeQuick = &components.VisionQuickMenu{
+		Pos:     components.QuickMenuBelow,
+		Model:   model,
+		Enabled: cfg.IsMultimodal(model),
+		OnAction: func(action string, q *components.VisionQuickMenu) {
+			if action == "save" {
+				cfg.Models[model] = config.ModelCapability{Multimodal: q.Enabled}
+				_ = config.SaveCapabilities(cfg)
+				status := "off"
+				if q.Enabled {
+					status = "on"
+				}
+				ap.appendTranscript(fmt.Sprintf("%svision -> %s (%s)%s\n\n", dim, status, model, reset))
+			}
+		},
+	}
+}
+
+func (ap *app) attachImage(path string) {
+	if path == "" {
+		raw, ok := components.TcellField(ap.sv.Screen, "Attach image", "Path: ", "")
+		if !ok {
+			return
+		}
+		path = strings.TrimSpace(raw)
+	}
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, err, reset))
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	mime := "image/png"
+	switch ext {
+	case ".jpg", ".jpeg":
+		mime = "image/jpeg"
+	case ".webp":
+		mime = "image/webp"
+	case ".gif":
+		mime = "image/gif"
+	}
+	name := filepath.Base(path)
+	ap.pendingImages = append(ap.pendingImages, llm.ImagePart{
+		MIMEType: mime,
+		Data:     base64.StdEncoding.EncodeToString(data),
+		Name:     name,
+	})
+	ap.appendTranscript(fmt.Sprintf("  %s·%s Attached image %s%s%s\n", ap.theme.Dim, reset, ap.theme.Accent, name, reset))
 }
 
 func (ap *app) editReasoning() {

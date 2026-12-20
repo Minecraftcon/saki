@@ -43,9 +43,30 @@ func (p *OpenAIProvider) buildRequest(req ChatRequest, stream bool) goopenai.Cha
 		}
 		om := goopenai.ChatCompletionMessage{
 			Role:       string(m.Role),
-			Content:    content,
 			ToolCallID: m.ToolCallID,
 			Name:       m.Name,
+		}
+		if len(m.Images) > 0 {
+			if content != "" {
+				om.MultiContent = append(om.MultiContent, goopenai.ChatMessagePart{
+					Type: goopenai.ChatMessagePartTypeText,
+					Text: content,
+				})
+			}
+			for _, img := range m.Images {
+				mime := img.MIMEType
+				if mime == "" {
+					mime = "image/png"
+				}
+				om.MultiContent = append(om.MultiContent, goopenai.ChatMessagePart{
+					Type: goopenai.ChatMessagePartTypeImageURL,
+					ImageURL: &goopenai.ChatMessageImageURL{
+						URL: "data:" + mime + ";base64," + img.Data,
+					},
+				})
+			}
+		} else {
+			om.Content = content
 		}
 		for _, tc := range m.ToolCalls {
 			om.ToolCalls = append(om.ToolCalls, goopenai.ToolCall{

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"saki/internal/config"
 	"saki/internal/llm"
 	"saki/internal/target"
 )
@@ -181,6 +182,10 @@ func (a *Agent) Registry() *target.Registry {
 
 // Run executes the agent loop for a user message, streaming events to onEvent.
 func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent func(Event)) (string, error) {
+	return a.RunWithImages(ctx, sessionID, userInput, nil, onEvent)
+}
+
+func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, images []llm.ImagePart, onEvent func(Event)) (string, error) {
 	sess := a.GetOrCreateSession(sessionID)
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
@@ -188,6 +193,7 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 	sess.Messages = append(sess.Messages, llm.Message{
 		Role:    llm.RoleUser,
 		Content: userInput,
+		Images:  images,
 	})
 	mode := ModeInspect
 	sess.Mode = mode
@@ -413,6 +419,11 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 			} else {
 				var execErr error
 				execCtx := ctx
+				if tc.Name == "read_file" {
+					if caps, cerr := config.LoadCapabilities(); cerr == nil && caps.IsMultimodal(model) {
+						execCtx = target.WithMultimodal(execCtx, true)
+					}
+				}
 				var cmdFinished atomic.Bool
 				if onEvent != nil && tc.Name == "run_command" {
 					toolName := tc.Name
@@ -429,6 +440,20 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 				}
 			}
 
+			var pendingImg *llm.ImagePart
+			if strings.HasPrefix(result, "\x00IMAGE:") && strings.HasSuffix(result, "\x00") {
+				inner := result[len("\x00IMAGE:") : len(result)-1]
+				parts := strings.SplitN(inner, ":", 3)
+				if len(parts) == 3 {
+					pendingImg = &llm.ImagePart{
+						MIMEType: parts[0],
+						Name:     parts[1],
+						Data:     parts[2],
+					}
+					result = fmt.Sprintf("Read image %s (attached for vision inspection)", parts[1])
+				}
+			}
+
 			if onEvent != nil {
 				onEvent(Event{Type: "tool_result", ToolName: tc.Name, ToolResult: result})
 			}
@@ -439,6 +464,13 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 				Name:       tc.Name,
 				Content:    result,
 			})
+			if pendingImg != nil {
+				sess.Messages = append(sess.Messages, llm.Message{
+					Role:    llm.RoleUser,
+					Content: fmt.Sprintf("<system type=\"image\">Image attached from read_file: %s</system>", pendingImg.Name),
+					Images:  []llm.ImagePart{*pendingImg},
+				})
+			}
 			sess.UpdatedAt = time.Now()
 			_ = store.Save(sess)
 		}

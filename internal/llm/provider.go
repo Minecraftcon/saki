@@ -16,14 +16,22 @@ const (
 	RoleTool      Role = "tool"
 )
 
+// ImagePart holds a base64-encoded image attached to a chat message.
+type ImagePart struct {
+	MIMEType string `json:"mime_type"`
+	Data     string `json:"data"`
+	Name     string `json:"name,omitempty"`
+}
+
 // Message represents a single turn in a conversation.
 type Message struct {
-	Role       Role       `json:"role"`
-	Content    string     `json:"content,omitempty"`
-	Reasoning  string     `json:"reasoning,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
+	Role       Role        `json:"role"`
+	Content    string      `json:"content,omitempty"`
+	Reasoning  string      `json:"reasoning,omitempty"`
+	Images     []ImagePart `json:"images,omitempty"`
+	ToolCalls  []ToolCall  `json:"tool_calls,omitempty"`
+	ToolCallID string      `json:"tool_call_id,omitempty"`
+	Name       string      `json:"name,omitempty"`
 }
 
 // ToolCall represents a model-requested tool invocation.
