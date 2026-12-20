@@ -155,6 +155,16 @@ func TestManualCompactKeepsFullTranscript(t *testing.T) {
 		t.Error("manual compaction marked auto")
 	}
 
+	// ContextUsage (status line) must count the ACTIVE (compacted) view,
+	// not the full main transcript.
+	usedActive, _, _ := a.ContextUsage(sess)
+	if want := EstimateTokens(sess.ActiveMessages()); usedActive != want {
+		t.Errorf("ContextUsage used=%d, want EstimateTokens(ActiveMessages)=%d", usedActive, want)
+	}
+	if full := EstimateTokens(sess.Messages); usedActive >= full {
+		t.Errorf("active usage (%d) should be < full transcript usage (%d)", usedActive, full)
+	}
+
 	active := sess.ActiveMessages()
 	if len(active) >= before {
 		t.Errorf("active view (%d) should be shorter than full (%d)", len(active), before)

@@ -332,7 +332,13 @@ Layout: scrolling transcript (user blocks, markdown assistant text, reasoning
 blocks, compact/verbose tool lines, diff blocks, live TTY blocks), a braille
 spinner + status line while running (playful statuses like “pondering”, or the
 active edit goal), an optional tip bar, quick-menus mounted **below** (or
-above) the chatbox, and the prompt input at the bottom.
+above) the chatbox, and the prompt input at the bottom. **Under the chatbox**
+(bottom extra row) sits a persistent status line: the *short* model name on
+the left (vendor prefix dropped, middle-truncated to dynamically fit the
+terminal width) and context usage right-aligned —
+`7.2% · 4.7k/65k tokens` — counting the **active (compacted) transcript**
+when compacted, the main transcript otherwise (cached estimate, recomputed
+when the session grows/compacts/switches model).
 
 Screen rendering is diff-based tcell with automatic resize-drift recovery
 (lost resize events trigger recompose + `Sync()`); `Ctrl+L` forces a full

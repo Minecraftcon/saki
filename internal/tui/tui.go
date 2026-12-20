@@ -101,21 +101,27 @@ type app struct {
 	// Live compaction streaming (compaction_delta events -> draw block).
 	compactionBuf    strings.Builder
 	compactionActive bool
-	cmdLiveBuf       strings.Builder
-	cmdLiveCmd       string
-	cmdLiveActive    bool
-	cmdRunning       bool
-	running          bool
-	runCancel        context.CancelFunc
-	toolCount        int
-	lastArgs         []byte
-	pendingArgs      map[string][]byte
-	lastW            int
-	lastH            int
-	statusMsg        string
-	activeGoal       string
-	spinFrame        int
-	spinTick         int
+	// Cached context-usage estimate for the status line (recomputed only
+	// when the session grows / compacts / switches model).
+	usageKey      string
+	usageUsed     int
+	usageLimit    int
+	usageRatio    float64
+	cmdLiveBuf    strings.Builder
+	cmdLiveCmd    string
+	cmdLiveActive bool
+	cmdRunning    bool
+	running       bool
+	runCancel     context.CancelFunc
+	toolCount     int
+	lastArgs      []byte
+	pendingArgs   map[string][]byte
+	lastW         int
+	lastH         int
+	statusMsg     string
+	activeGoal    string
+	spinFrame     int
+	spinTick      int
 
 	buf           []rune
 	draft         []rune
@@ -745,6 +751,12 @@ func (ap *app) draw() {
 			}
 		}
 	}
+
+	// Status line under the chatbox: short model name (scaled to the
+	// terminal) left, active-context usage right. Counts the compacted
+	// (active) transcript, or the main transcript when never compacted.
+	used, limit, ratio := ap.contextUsage()
+	addExtra(statusLine(ap.theme, a.Model(), w, used, limit, ratio))
 
 	ap.sv.Render(transcript, promptRows, extraRows, curRow, curCol)
 	if ap.running {
@@ -1796,6 +1808,87 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 	}
 	fmt.Fprintf(&sb, "  %s└%s\n", ap.theme.Border, strings.Repeat("─", innerW+1)+reset)
 	return sb.String()
+}
+
+// contextUsage returns cached (used, limit, ratio) for the status line:
+// used counts the ACTIVE transcript (compacted view when compacted, the
+// main transcript otherwise) via Agent.ContextUsage. Recomputed only when
+// the message count, compaction state, session, or model changes.
+func (ap *app) contextUsage() (int, int, float64) {
+	a := ap.opts.Agent
+	sess := a.GetOrCreateSession(ap.sessionID)
+	var compKey int64
+	if sess.Compaction != nil {
+		compKey = sess.Compaction.CreatedAt.UnixNano()
+	}
+	key := fmt.Sprintf("%s|%s|%d|%d", ap.sessionID, a.Model(), len(sess.Messages), compKey)
+	if key != ap.usageKey {
+		ap.usageKey = key
+		ap.usageUsed, ap.usageLimit, ap.usageRatio = a.ContextUsage(sess)
+	}
+	return ap.usageUsed, ap.usageLimit, ap.usageRatio
+}
+
+// shortModelName is the compact display form of a model name: vendor/org
+// prefix dropped (last path segment), then middle-truncated to maxCells
+// so it scales dynamically to the available terminal width.
+func shortModelName(model string, maxCells int) string {
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		model = model[i+1:]
+	}
+	r := []rune(model)
+	if maxCells <= 0 {
+		return ""
+	}
+	if len(r) <= maxCells {
+		return model
+	}
+	if maxCells == 1 {
+		return "…"
+	}
+	head := (maxCells - 1) / 2
+	tail := maxCells - 1 - head
+	return string(r[:head]) + "…" + string(r[len(r)-tail:])
+}
+
+// formatTokenCount renders a token count compactly: 950, 54.3k, 1.2M.
+func formatTokenCount(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1e6), ".0") + "M"
+	case n >= 1000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1e3), ".0") + "k"
+	default:
+		return strconv.Itoa(n)
+	}
+}
+
+func formatPercent(ratio float64) string {
+	pct := ratio * 100
+	if pct < 10 {
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", pct), ".0") + "%"
+	}
+	return fmt.Sprintf("%.0f%%", pct)
+}
+
+// statusLine builds the under-chatbox status row: short model name on the
+// left (scaled down as needed), context usage right-aligned.
+func statusLine(theme components.Theme, model string, w, used, limit int, ratio float64) string {
+	if w < 20 {
+		w = 20
+	}
+	right := fmt.Sprintf("%s · %s/%s tokens", formatPercent(ratio), formatTokenCount(used), formatTokenCount(limit))
+	rightW := len([]rune(right))
+	avail := w - rightW - 1
+	short := ""
+	if avail >= 4 {
+		short = shortModelName(model, avail)
+	}
+	pad := w - len([]rune(short)) - rightW
+	if pad < 1 {
+		pad = 1
+	}
+	return theme.Dim + short + reset + strings.Repeat(" ", pad) + theme.Accent + right + reset
 }
 
 // compactionBlockString renders a compaction summary as a full-width,
