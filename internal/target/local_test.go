@@ -31,6 +31,113 @@ func savedOutputs(t *testing.T, sessDir string) []os.DirEntry {
 	return entries
 }
 
+func TestWriteOutsideDeniedWithoutApprover(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lt, _, _ := testLocalWithSession(t)
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	args, _ := json.Marshal(map[string]any{"path": outside, "content": "hi"})
+	if _, err := lt.Execute(context.Background(), "write_file", args); err == nil {
+		t.Fatal("outside write without approver/rule should be denied")
+	} else if !strings.Contains(err.Error(), "denied by human-in-the-loop") {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Error("denied write must not create the file")
+	}
+}
+
+func TestWriteOutsideApproverOnceAndPersistedRules(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lt, _, _ := testLocalWithSession(t)
+	outDir := t.TempDir()
+
+	calls := 0
+	lt.SetOutsideWriteApprover(func(_ context.Context, _ string) OutsideWriteDecision {
+		calls++
+		if calls == 1 {
+			return AllowOutsideAlways // first ask: remember this directory
+		}
+		return DenyOutsideOnce
+	})
+
+	write := func(name string) error {
+		args, _ := json.Marshal(map[string]any{"path": filepath.Join(outDir, "proj", name), "content": "x"})
+		_, err := lt.Execute(context.Background(), "write_file", args)
+		return err
+	}
+
+	// First write: approver allows always -> file written + rule persisted.
+	if err := write("a.txt"); err != nil {
+		t.Fatalf("first outside write: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("approver calls = %d, want 1", calls)
+	}
+	// Second write in same dir: persisted allow rule, approver NOT consulted.
+	if err := write("b.txt"); err != nil {
+		t.Fatalf("second outside write (rule): %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("approver consulted despite persisted rule (calls=%d)", calls)
+	}
+	for _, n := range []string{"a.txt", "b.txt"} {
+		if _, err := os.Stat(filepath.Join(outDir, "proj", n)); err != nil {
+			t.Errorf("expected %s written: %v", n, err)
+		}
+	}
+
+	// Persisted deny: flip the rule for a new dir via approver, then the
+	// approver must not be consulted again.
+	lt.SetOutsideWriteApprover(func(_ context.Context, _ string) OutsideWriteDecision {
+		calls++
+		return DenyOutsideAlways
+	})
+	denyDir := filepath.Join(t.TempDir(), "nope")
+	args, _ := json.Marshal(map[string]any{"path": filepath.Join(denyDir, "c.txt"), "content": "x"})
+	if _, err := lt.Execute(context.Background(), "write_file", args); err == nil {
+		t.Fatal("should be denied by approver")
+	}
+	callsAfterDeny := calls
+	if _, err := lt.Execute(context.Background(), "write_file", args); err == nil {
+		t.Fatal("should be denied by persisted rule")
+	}
+	if calls != callsAfterDeny {
+		t.Error("approver consulted despite persisted deny rule")
+	}
+	if _, err := os.Stat(filepath.Join(denyDir, "c.txt")); !os.IsNotExist(err) {
+		t.Error("denied (persisted) write must not create the file")
+	}
+}
+
+func TestWriteInsideUnaffectedByApprover(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lt, _, _ := testLocalWithSession(t)
+	called := false
+	lt.SetOutsideWriteApprover(func(_ context.Context, _ string) OutsideWriteDecision {
+		called = true
+		return DenyOutsideOnce
+	})
+	args, _ := json.Marshal(map[string]any{"path": "inside.txt", "content": "hi"})
+	out, err := lt.Execute(context.Background(), "write_file", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Error("approver consulted for inside-root write")
+	}
+	if !strings.Contains(out, "wrote") {
+		t.Errorf("unexpected result: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(lt.root, "inside.txt")); err != nil {
+		t.Error(err)
+	}
+	// Reads stay root-scoped even with an approver installed.
+	args, _ = json.Marshal(map[string]any{"path": filepath.Join(t.TempDir(), "x.txt")})
+	if _, err := lt.Execute(context.Background(), "read_file", args); err == nil {
+		t.Error("read_file outside root should still be rejected")
+	}
+}
+
 func TestCapCommandOutputUnderLimitUnchanged(t *testing.T) {
 	lt, ctx, sessDir := testLocalWithSession(t)
 	out := strings.Repeat("hello\n", 100)

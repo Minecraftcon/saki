@@ -72,6 +72,125 @@ func (m *VisionQuickMenu) HandleKey(e *tcell.EventKey) (consumed bool, done bool
 	return false, false
 }
 
+// OutsideWriteQuickMenu is the human-in-the-loop approval prompt shown
+// (under the chatbox, like the reasoning meter) when the agent wants to
+// write a file outside the workspace root. The human picks exactly one of:
+//
+//	Yes                    allow this write once
+//	No                     deny this write once
+//	Don't ask again, Yes   allow + remember for this directory (persisted)
+//	Don't ask again, No    deny + remember for this directory (persisted)
+//
+// ↑/↓ or j/k move, 1-4 jump-confirm, Enter/Space confirm, Esc/Ctrl+C = No.
+type OutsideWriteQuickMenu struct {
+	Pos      QuickMenuPosition
+	Path     string
+	Index    int // selected option; callers default to 1 (No) — safe default
+	OnAction func(action string, state *OutsideWriteQuickMenu)
+}
+
+// OutsideWriteOptionActions[i] is the OnAction action string for option i.
+var OutsideWriteOptionActions = []string{"allow_once", "deny_once", "allow_always", "deny_always"}
+
+// OutsideWriteOptions are the display labels, in selection order.
+var OutsideWriteOptions = []string{
+	"Yes",
+	"No",
+	"Don't ask again, Yes",
+	"Don't ask again, No",
+}
+
+func (m *OutsideWriteQuickMenu) Name() string                { return "outside_write" }
+func (m *OutsideWriteQuickMenu) Position() QuickMenuPosition { return m.Pos }
+
+func (m *OutsideWriteQuickMenu) clampIndex() {
+	if m.Index < 0 {
+		m.Index = 0
+	}
+	if m.Index >= len(OutsideWriteOptions) {
+		m.Index = len(OutsideWriteOptions) - 1
+	}
+}
+
+func (m *OutsideWriteQuickMenu) Render(t Theme, width int) []string {
+	m.clampIndex()
+	path := m.Path
+	// Clamp the path to the available width (keep the tail — the filename
+	// end is the informative part for deep paths). The header prefix
+	// ("  HIL approvalOutside workspace write ") is ~38 visible cells.
+	maxPath := width - 40
+	if maxPath < 12 {
+		maxPath = 12
+	}
+	if r := []rune(path); len(r) > maxPath {
+		path = "…" + string(r[len(r)-maxPath+1:])
+	}
+	lines := []string{
+		fmt.Sprintf("  %sOutside workspace write%s %s%s%s", t.Gradient("HIL approval"), Reset, t.Dim, path, Reset),
+	}
+	for i, opt := range OutsideWriteOptions {
+		if i == m.Index {
+			lines = append(lines, fmt.Sprintf("  %s▸ %s%s", t.Accent, opt, Reset))
+		} else {
+			lines = append(lines, fmt.Sprintf("  %s  %s%s", t.Dim, opt, Reset))
+		}
+	}
+	lines = append(lines, fmt.Sprintf("  %s↑/↓: choose · Enter: confirm · Esc: No%s", t.Dim, Reset))
+	return lines
+}
+
+func (m *OutsideWriteQuickMenu) confirm() {
+	m.clampIndex()
+	if m.OnAction != nil {
+		m.OnAction(OutsideWriteOptionActions[m.Index], m)
+	}
+}
+
+func (m *OutsideWriteQuickMenu) HandleKey(e *tcell.EventKey) (consumed bool, done bool) {
+	m.clampIndex()
+	switch e.Key() {
+	case tcell.KeyEscape, tcell.KeyCtrlC:
+		if m.OnAction != nil {
+			m.OnAction("deny_once", m)
+		}
+		return true, true
+	case tcell.KeyEnter:
+		m.confirm()
+		return true, true
+	case tcell.KeyUp:
+		if m.Index > 0 {
+			m.Index--
+		}
+		return true, false
+	case tcell.KeyDown:
+		if m.Index < len(OutsideWriteOptions)-1 {
+			m.Index++
+		}
+		return true, false
+	case tcell.KeyRune:
+		switch e.Rune() {
+		case ' ':
+			m.confirm()
+			return true, true
+		case 'k':
+			if m.Index > 0 {
+				m.Index--
+			}
+			return true, false
+		case 'j':
+			if m.Index < len(OutsideWriteOptions)-1 {
+				m.Index++
+			}
+			return true, false
+		case '1', '2', '3', '4':
+			m.Index = int(e.Rune() - '1')
+			m.confirm()
+			return true, true
+		}
+	}
+	return false, false
+}
+
 // ReasoningQuickMenu renders a compact inline reasoning meter directly under
 // (or above) the chatbox. When Enabled is false, the meter is grayed out.
 type ReasoningQuickMenu struct {

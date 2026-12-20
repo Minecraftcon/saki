@@ -103,11 +103,35 @@ func outputDirFromContext(ctx context.Context) string {
 	return filepath.Join(os.TempDir(), "saki-output")
 }
 
+// OutsideWriteDecision is the human-in-the-loop verdict for a write
+// outside the workspace root.
+type OutsideWriteDecision string
+
+const (
+	AllowOutsideOnce   OutsideWriteDecision = "allow_once"
+	DenyOutsideOnce    OutsideWriteDecision = "deny_once"
+	AllowOutsideAlways OutsideWriteDecision = "allow_always"
+	DenyOutsideAlways  OutsideWriteDecision = "deny_always"
+)
+
+// OutsideWriteApprover asks a human (TUI quick-menu, or stdin in passive
+// mode) whether a write to absPath may proceed. Returning an *Always
+// decision persists the choice for the destination directory
+// (~/.config/saki/outside_writes.json) so future writes there skip the prompt.
+type OutsideWriteApprover func(ctx context.Context, absPath string) OutsideWriteDecision
+
 // LocalTarget exposes filesystem and shell tools scoped to a root directory.
 type LocalTarget struct {
 	root      string
 	tasks     *TaskManager
 	outputSeq atomic.Int64
+	approver  OutsideWriteApprover
+}
+
+// SetOutsideWriteApprover installs the human-in-the-loop approver consulted
+// for writes outside the workspace root (nil = deny outside writes).
+func (l *LocalTarget) SetOutsideWriteApprover(fn OutsideWriteApprover) {
+	l.approver = fn
 }
 
 // saveFullOutput writes out to the session output folder and returns its path.
@@ -174,12 +198,12 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 		},
 		{
 			Name:        "write_file",
-			Description: "Write content to a file relative to the target root.",
+			Description: "Write content to a file relative to the target root. Paths outside the target root (absolute or ../) require human-in-the-loop approval in the UI; denied approvals return an error for that write.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}`),
 		},
 		{
 			Name:        "multi_replace_in_file",
-			Description: "Apply one or more exact-text replacements (preserving whitespace) to a file relative to the target root. Fails atomically if any target is not found.",
+			Description: "Apply one or more exact-text replacements (preserving whitespace) to a file relative to the target root. Fails atomically if any target is not found. Paths outside the target root require human-in-the-loop approval in the UI.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"replacements":{"type":"array","items":{"type":"object","properties":{"target":{"type":"string"},"replacement":{"type":"string"}},"required":["target","replacement"]}}},"required":["path","replacements"]}`),
 		},
 		{
@@ -218,6 +242,65 @@ func (l *LocalTarget) resolve(rel string) (string, error) {
 		return "", fmt.Errorf("path escapes target root: %s", rel)
 	}
 	return abs, nil
+}
+
+// absPath resolves rel (relative to the target root, or absolute) to a
+// cleaned absolute path without any containment check.
+func (l *LocalTarget) absPath(rel string) (string, error) {
+	if rel == "" {
+		rel = "."
+	}
+	if !filepath.IsAbs(rel) {
+		rel = filepath.Join(l.root, rel)
+	}
+	return filepath.Abs(rel)
+}
+
+func (l *LocalTarget) insideRoot(abs string) bool {
+	return abs == l.root || strings.HasPrefix(abs, l.root+string(filepath.Separator))
+}
+
+// decideOutsideWrite resolves an outside-workspace write: a persisted
+// per-directory rule wins; otherwise the human approver is consulted, and
+// an *Always verdict is persisted for the destination directory.
+func (l *LocalTarget) decideOutsideWrite(ctx context.Context, abs string) OutsideWriteDecision {
+	if rules, err := config.LoadOutsideWrites(); err == nil {
+		if decision, ok := rules.DecisionForPath(abs); ok {
+			if decision == config.OutsideWriteAllow {
+				return AllowOutsideOnce
+			}
+			return DenyOutsideOnce
+		}
+	}
+	if l.approver == nil {
+		return DenyOutsideOnce
+	}
+	dec := l.approver(ctx, abs)
+	switch dec {
+	case AllowOutsideAlways:
+		_ = config.SaveOutsideWriteRule(filepath.Dir(abs), config.OutsideWriteAllow)
+	case DenyOutsideAlways:
+		_ = config.SaveOutsideWriteRule(filepath.Dir(abs), config.OutsideWriteDeny)
+	}
+	return dec
+}
+
+// resolveForWrite is resolve for mutating tools: inside the workspace it
+// behaves like resolve; outside, the write is allowed only when the
+// human-in-the-loop decision (persisted rule or live approver) allows it.
+func (l *LocalTarget) resolveForWrite(ctx context.Context, rel string) (string, error) {
+	abs, err := l.absPath(rel)
+	if err != nil {
+		return "", err
+	}
+	if l.insideRoot(abs) {
+		return abs, nil
+	}
+	switch l.decideOutsideWrite(ctx, abs) {
+	case AllowOutsideOnce, AllowOutsideAlways:
+		return abs, nil
+	}
+	return "", fmt.Errorf("write outside workspace denied by human-in-the-loop approval: %s (target root: %s)", abs, l.root)
 }
 
 func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.RawMessage) (string, error) {
@@ -284,7 +367,7 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		if err := json.Unmarshal(args, &p); err != nil {
 			return "", err
 		}
-		full, err := l.resolve(p.Path)
+		full, err := l.resolveForWrite(ctx, p.Path)
 		if err != nil {
 			return "", err
 		}
@@ -310,7 +393,7 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		if len(p.Replacements) == 0 {
 			return "", fmt.Errorf("no replacements provided")
 		}
-		full, err := l.resolve(p.Path)
+		full, err := l.resolveForWrite(ctx, p.Path)
 		if err != nil {
 			return "", err
 		}

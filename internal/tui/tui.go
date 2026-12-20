@@ -129,6 +129,16 @@ type app struct {
 	pasteEnd      int
 	activeQuick   components.QuickMenu
 	pendingImages []llm.ImagePart
+
+	// outsideAsks carries human-in-the-loop outside-write approval
+	// requests from the agent goroutine to the UI loop, which shows the
+	// OutsideWriteQuickMenu and answers on resp.
+	outsideAsks chan outsideAskRequest
+}
+
+type outsideAskRequest struct {
+	path string
+	resp chan<- target.OutsideWriteDecision
 }
 
 // Run starts the tcell v2 terminal UI with alternate screen buffer, mouse scrollback, and natural inline flow.
@@ -168,6 +178,14 @@ func Run(ctx context.Context, opts Options) error {
 		customProviders: customProviders,
 		activeProvName:  activeProvName,
 		sessionID:       fmt.Sprintf("tui-%d", time.Now().Unix()),
+		outsideAsks:     make(chan outsideAskRequest, 4),
+	}
+	// Human-in-the-loop: outside-workspace writes block on the
+	// OutsideWriteQuickMenu shown by the UI loop (see requestOutsideApproval).
+	for _, t := range opts.Agent.Registry().Targets() {
+		if lt, ok := t.(*target.LocalTarget); ok {
+			lt.SetOutsideWriteApprover(ap.requestOutsideApproval)
+		}
 	}
 	ap.applySettings()
 
@@ -237,6 +255,30 @@ func Run(ctx context.Context, opts Options) error {
 
 		case msg := <-agentEvents:
 			ap.handleAgentEvent(msg.ev)
+			ap.draw()
+
+		case req := <-ap.outsideAsks:
+			resp := req.resp
+			ap.activeQuick = &components.OutsideWriteQuickMenu{
+				Pos:   components.QuickMenuBelow,
+				Path:  req.path,
+				Index: 1, // safe default: No
+				OnAction: func(action string, q *components.OutsideWriteQuickMenu) {
+					dec := target.OutsideWriteDecision(action)
+					label := action
+					for i, a := range components.OutsideWriteOptionActions {
+						if a == action {
+							label = components.OutsideWriteOptions[i]
+							break
+						}
+					}
+					ap.appendTranscript(fmt.Sprintf("%soutside write %s -> %s%s\n", dim, req.path, label, reset))
+					select {
+					case resp <- dec:
+					default:
+					}
+				},
+			}
 			ap.draw()
 
 		case <-agentDone:
@@ -1198,6 +1240,29 @@ func (ap *app) pickProvider() {
 			_ = config.SaveState(config.State{Provider: chosenProv, Model: models[mIdx]})
 			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[mIdx], reset))
 		}
+	}
+}
+
+// requestOutsideApproval implements target.OutsideWriteApprover: it hands
+// the request to the UI loop (which shows the OutsideWriteQuickMenu under
+// the chatbox) and blocks the agent goroutine until the human answers or
+// the run is cancelled (deny-once on cancellation).
+func (ap *app) requestOutsideApproval(ctx context.Context, absPath string) target.OutsideWriteDecision {
+	resp := make(chan target.OutsideWriteDecision, 1)
+	select {
+	case ap.outsideAsks <- outsideAskRequest{path: absPath, resp: resp}:
+	case <-ctx.Done():
+		return target.DenyOutsideOnce
+	case <-ap.ctx.Done():
+		return target.DenyOutsideOnce
+	}
+	select {
+	case dec := <-resp:
+		return dec
+	case <-ctx.Done():
+		return target.DenyOutsideOnce
+	case <-ap.ctx.Done():
+		return target.DenyOutsideOnce
 	}
 }
 

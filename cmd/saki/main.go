@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -23,6 +24,29 @@ import (
 )
 
 const version = "0.1.0"
+
+// stdinOutsideWriteApprover is the passive-mode (saki run) human-in-the-loop
+// approver for outside-workspace writes: the same four choices as the TUI
+// quick-menu, answered on stdin. Empty answer/EOF denies once.
+func stdinOutsideWriteApprover(r *bufio.Reader) target.OutsideWriteApprover {
+	return func(_ context.Context, absPath string) target.OutsideWriteDecision {
+		fmt.Fprintf(os.Stderr, "\nsaki: agent wants to write outside the workspace:\n  %s\n  1) Yes  2) No  3) Don't ask again, Yes  4) Don't ask again, No\nchoice [2]: ", absPath)
+		line, err := r.ReadString('\n')
+		if err != nil && strings.TrimSpace(line) == "" {
+			return target.DenyOutsideOnce
+		}
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "1", "y", "yes":
+			return target.AllowOutsideOnce
+		case "3", "ya", "always", "allow":
+			return target.AllowOutsideAlways
+		case "4", "na", "never", "deny":
+			return target.DenyOutsideAlways
+		default: // "2", "n", "no", "" (Enter), anything else
+			return target.DenyOutsideOnce
+		}
+	}
+}
 
 func main() {
 	cfg := config.Default()
@@ -146,6 +170,18 @@ func main() {
 			log.Fatalf("mcp target: %v", err)
 		}
 		reg.Register(mt)
+	}
+
+	// Passive mode: outside-workspace writes prompt on stdin (same four
+	// choices as the TUI quick-menu). TUI installs its own approver; serve
+	// installs none (outside writes deny by default).
+	if cmd == "run" {
+		stdin := bufio.NewReader(os.Stdin)
+		for _, t := range reg.Targets() {
+			if lt, ok := t.(*target.LocalTarget); ok {
+				lt.SetOutsideWriteApprover(stdinOutsideWriteApprover(stdin))
+			}
+		}
 	}
 
 	customProviders, _ := config.LoadProviders()
