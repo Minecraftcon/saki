@@ -101,7 +101,12 @@ func SaveSettings(vals map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "settings.json"), append(b, '\n'), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	// Keep web.json (read by the web tool) in sync with any web.* keys.
+	syncWebSettings(vals)
+	return nil
 }
 
 // OpenSettings runs the interactive /settings browser over registered module categories.

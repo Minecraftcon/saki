@@ -17,6 +17,18 @@ func (toolviewModule) Settings() []SettingItem {
 
 func init() { RegisterModule(toolviewModule{}) }
 
+// MaxDiffLines caps collapsed (non-verbose, non-expanded) diff previews.
+// Set from the tools.max_diff_lines setting via SetMaxDiffLines.
+var MaxDiffLines = 20
+
+// SetMaxDiffLines updates the collapsed-diff line cap (min 1).
+func SetMaxDiffLines(n int) {
+	if n < 1 {
+		n = 1
+	}
+	MaxDiffLines = n
+}
+
 // FormatToolCall returns a compact or verbose line for a tool invocation.
 func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 	if name == "set_session_name" || name == "finish_response" || name == "enter_edit_mode" {
@@ -109,7 +121,7 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		sb.WriteString(fmt.Sprintf("  %s┌─%s Edited %s%s%s\n", t.Dim, Reset, t.Accent, headerTarget, Reset))
 		if _, diff, ok := strings.Cut(result, "\n---diff---\n"); ok && diff != "" {
 			lines := strings.Split(diff, "\n")
-			const maxDiffLines = 20
+			maxDiffLines := MaxDiffLines
 			omitted := 0
 			if !verbose && !expanded && len(lines) > maxDiffLines {
 				omitted = len(lines) - maxDiffLines

@@ -16,8 +16,28 @@ import (
 
 	"github.com/creack/pty"
 
+	"saki/internal/config"
 	"saki/internal/llm"
 )
+
+// defaultTimeoutSeconds is the foreground window for run_command when the
+// model omits timeout_seconds: tools.default_timeout_s from settings.json
+// (default 5), clamped to 1..30. When agent.auto_background is false the
+// full 30s blocking cap is used instead of backgrounding early.
+func defaultTimeoutSeconds() int {
+	vals := config.LoadSettingsValues()
+	if !config.SettingBool(vals, "agent.auto_background", true) {
+		return 30
+	}
+	sec := config.SettingInt(vals, "tools.default_timeout_s", 5)
+	if sec < 1 {
+		sec = 1
+	}
+	if sec > 30 {
+		sec = 30
+	}
+	return sec
+}
 
 type ctxKey string
 
@@ -114,12 +134,12 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 		},
 		{
 			Name:        "run_command",
-			Description: "Run a shell command in a real PTY inside the target root directory. Omit timeout_seconds to auto-background after 5s and free the agent immediately (recommended for long-running commands). Explicit timeout_seconds blocks up to 30s (or up to 1800s when wait_for_output is true).",
+			Description: fmt.Sprintf("Run a shell command in a real PTY inside the target root directory. Omit timeout_seconds to auto-background after %ds (tools.default_timeout_s in settings, default 5s) and free the agent immediately (recommended for long-running commands). Explicit timeout_seconds blocks up to 30s (or up to 1800s when wait_for_output is true).", defaultTimeoutSeconds()),
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer"},"wait_for_output":{"type":"boolean"}},"required":["command"]}`),
 		},
 		{
 			Name:        "manage_task",
-			Description: "Manage background PTY tasks started by run_command after the 5s foreground window. Full task output is saved to <session_dir>/tasks/<task_id>.log for later inspection with read_file or grep_search.",
+			Description: fmt.Sprintf("Manage background PTY tasks started by run_command after the %ds foreground window. Full task output is saved to <session_dir>/tasks/<task_id>.log for later inspection with read_file or grep_search.", defaultTimeoutSeconds()),
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","status","send_input","kill"],"description":"Operation to perform."},"task_id":{"type":"string","description":"Task ID returned by run_command (e.g. \"t-1\"). Required for status, send_input, and kill."},"tail_lines":{"type":"integer","description":"Optional trailing log lines to return on status (default: 20, max: 200)."},"text":{"type":"string","description":"Literal text to write to the task PTY before any keys (used with send_input)."},"keys":{"type":"array","items":{"type":"string","enum":["enter","tab","esc","backspace","ctrl+c","ctrl+d","ctrl+z","up","down","left","right"]},"description":"Named keycodes sent in order after text (used with send_input)."}},"required":["action"]}`),
 		},
 	}
@@ -300,7 +320,7 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		if err := json.Unmarshal(args, &p); err != nil {
 			return "", err
 		}
-		timeout := 5 * time.Second
+		timeout := time.Duration(defaultTimeoutSeconds()) * time.Second
 		if p.TimeoutSeconds > 0 {
 			maxSec := 30
 			if p.WaitForOutput {
@@ -364,7 +384,10 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 			return "error: query is required", nil
 		}
 		if p.MaxResults <= 0 {
-			p.MaxResults = 50
+			p.MaxResults = config.SettingInt(config.LoadSettingsValues(), "tools.max_results", 50)
+			if p.MaxResults <= 0 {
+				p.MaxResults = 50
+			}
 		}
 		full, err := l.resolve(p.Path)
 		if err != nil {

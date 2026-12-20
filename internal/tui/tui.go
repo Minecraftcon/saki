@@ -102,27 +102,27 @@ type app struct {
 	cmdLiveActive   bool
 	cmdRunning      bool
 	running         bool
-	runCancel  context.CancelFunc
-	toolCount   int
-	lastArgs    []byte
-	pendingArgs map[string][]byte
-	lastW       int
-	lastH       int
-	statusMsg   string
-	activeGoal string
-	spinFrame  int
-	spinTick   int
+	runCancel       context.CancelFunc
+	toolCount       int
+	lastArgs        []byte
+	pendingArgs     map[string][]byte
+	lastW           int
+	lastH           int
+	statusMsg       string
+	activeGoal      string
+	spinFrame       int
+	spinTick        int
 
-	buf       []rune
-	draft     []rune
-	cursor    int
-	history   []string
-	histIdx   int
-	cmdSel    int
-	ctrlCHint bool
-	ctrlCAt   time.Time
-	escHint   bool
-	escAt     time.Time
+	buf           []rune
+	draft         []rune
+	cursor        int
+	history       []string
+	histIdx       int
+	cmdSel        int
+	ctrlCHint     bool
+	ctrlCAt       time.Time
+	escHint       bool
+	escAt         time.Time
 	expanded      bool
 	pasting       bool
 	pasteStart    int
@@ -306,12 +306,20 @@ func (ap *app) appendTranscript(s string) {
 func (ap *app) handleAgentEvent(ev agent.Event) {
 	switch ev.Type {
 	case "reasoning_delta":
+		if !ap.reasoningShown() {
+			return
+		}
 		if !ap.reasoningActive {
 			ap.reasoningActive = true
 			ap.reasoningStart = time.Now()
 		}
 		ap.reasoningBuf.WriteString(ev.Content)
 	case "reasoning":
+		if !ap.reasoningShown() {
+			ap.reasoningActive = false
+			ap.reasoningBuf.Reset()
+			return
+		}
 		if ap.reasoningActive {
 			secs := int(time.Since(ap.reasoningStart).Seconds())
 			if secs < 1 {
@@ -1381,6 +1389,29 @@ func (ap *app) applySettings() {
 			ap.opts.Agent.SetMaxTurns(n)
 		}
 	}
+	if md, ok := ap.settingsVals["tools.max_diff_lines"].(string); ok {
+		if n, err := strconv.Atoi(md); err == nil {
+			components.SetMaxDiffLines(n)
+		}
+	}
+}
+
+// reasoningShown reports appearance.show_reasoning (default true).
+func (ap *app) reasoningShown() bool {
+	if v, ok := ap.settingsVals["appearance.show_reasoning"].(bool); ok {
+		return v
+	}
+	return true
+}
+
+// liveTTYLiness returns appearance.live_tty_lines (default 5, min 1).
+func (ap *app) liveTTYLiness() int {
+	if s, ok := ap.settingsVals["appearance.live_tty_lines"].(string); ok {
+		if n, err := strconv.Atoi(s); err == nil && n >= 1 {
+			return n
+		}
+	}
+	return 5
 }
 
 func (ap *app) markdownEnabled() bool {
@@ -1522,9 +1553,10 @@ func (ap *app) formatSingleBackgroundTask(info target.TaskInfo, innerW int) stri
 		return fmt.Sprintf("  %s·%s %s%s%s %s(%ds, %s)%s%s\n", ap.theme.Dim, reset, ap.theme.Accent, info.TaskID, reset, ap.theme.Dim, secs, info.Status, reset, latest)
 	}
 	omitted := 0
-	if len(lines) > 5 {
-		omitted = len(lines) - 5
-		lines = lines[len(lines)-5:]
+	liveLines := ap.liveTTYLiness()
+	if len(lines) > liveLines {
+		omitted = len(lines) - liveLines
+		lines = lines[len(lines)-liveLines:]
 	}
 	var sb strings.Builder
 	hdr := components.ClampANSI(fmt.Sprintf("%s (%ds, %s) %s", info.TaskID, secs, info.Status, strings.Join(strings.Fields(info.Command), " ")), innerW)
@@ -1565,9 +1597,10 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 		lines = append(lines, rl)
 	}
 	omitted := 0
-	if len(lines) > 5 {
-		omitted = len(lines) - 5
-		lines = lines[len(lines)-5:]
+	liveLines := ap.liveTTYLiness()
+	if len(lines) > liveLines {
+		omitted = len(lines) - liveLines
+		lines = lines[len(lines)-liveLines:]
 	}
 	var sb strings.Builder
 	header := "live output"

@@ -37,6 +37,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /v1/settings", s.handleGetSettings)
 	s.mux.HandleFunc("POST /v1/settings", s.handlePostSettings)
+	s.mux.HandleFunc("GET /v1/web", s.handleGetWebConfig)
+	s.mux.HandleFunc("POST /v1/web", s.handlePostWebConfig)
+	s.mux.HandleFunc("GET /v1/reasoning", s.handleGetReasoning)
+	s.mux.HandleFunc("POST /v1/reasoning", s.handlePostReasoning)
+	s.mux.HandleFunc("GET /v1/capabilities", s.handleGetCapabilities)
+	s.mux.HandleFunc("POST /v1/capabilities", s.handlePostCapabilities)
+	s.mux.HandleFunc("GET /v1/tools", s.handleGetTools)
+	s.mux.HandleFunc("POST /v1/tools", s.handlePostTools)
+	s.mux.HandleFunc("GET /v1/sysprompt", s.handleGetSysPrompt)
+	s.mux.HandleFunc("POST /v1/sysprompt", s.handlePostSysPrompt)
+	s.mux.HandleFunc("DELETE /v1/providers/{name}", s.handleDeleteProvider)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
 	s.mux.HandleFunc("POST /v1/models", s.handleSetModel)
 	s.mux.HandleFunc("GET /v1/providers", s.handleProviders)
@@ -46,7 +57,7 @@ func (s *Server) routes() {
 // ServeHTTP implements http.Handler with CORS headers for external UIs.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)

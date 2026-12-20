@@ -63,13 +63,22 @@ API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 - `GET /v1/providers` — Configured providers
 - `GET /v1/models` & `POST /v1/models` — List or switch active model
 - `GET /v1/settings` & `POST /v1/settings` — Read or update module settings
+- `GET /v1/web` & `POST /v1/web` — Web search/fetch providers (`web.json`)
+- `GET /v1/reasoning` & `POST /v1/reasoning` — Per-provider/model reasoning effort rules
+- `GET /v1/capabilities` & `POST /v1/capabilities` — Per-model multimodal flags
+- `GET /v1/tools` & `POST /v1/tools` — List tools with enabled state; toggle via `tools.json` `disabled` map (enforced by the agent loop)
+- `GET /v1/sysprompt` & `POST /v1/sysprompt` — Structured `base`+`extra` system prompt (`sysprompt.json`)
+- `DELETE /v1/providers/{name}` — Remove a custom provider
 - `POST /v1/chat` — Run a turn (`{"session_id","message","stream":true}` for SSE)
 
 ## Configuration & Storage
 
 - `~/.config/saki/providers.json` — Custom providers
 - `~/.config/saki/models.json` — Enabled models per provider
-- `~/.config/saki/settings.json` — Module settings
+- `~/.config/saki/settings.json` — Module settings (Web/Tools/Appearance/Agent categories in `/settings`; `web.*` keys sync into `web.json`)
+- `~/.config/saki/web.json` — Web search/fetch providers (keyless `duckduckgo`/`direct` by default; optional keyed `tinyfish`/`tavily`/`brave`, keys may use `{ENV_VAR}` expansion)
+- `~/.config/saki/tools.json` — Per-tool disables (`{"disabled":{"<tool>":true}}`)
+- `~/.config/saki/sysprompt.json` — Structured system prompt (`base` replaces the built-in prompt, `extra` is appended)
 - `~/.config/saki/state.json` — Last active provider & model
 - `~/.config/saki/themes/*.json` — Custom theme palettes
 - `~/.config/saki/modules/` — External executable modules (`--manifest`)

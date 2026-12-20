@@ -204,6 +204,18 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	}
 
 	allTools := a.registry.Tools()
+	// Enforce per-tool enable/disable overrides (~/.config/saki/tools.json,
+	// also writable via POST /v1/tools). Re-read each run so server-side
+	// toggles take effect without a restart.
+	if tcfg, err := config.LoadToolsConfig(); err == nil && len(tcfg.Disabled) > 0 {
+		filtered := allTools[:0]
+		for _, t := range allTools {
+			if tcfg.IsEnabled(t.Name) {
+				filtered = append(filtered, t)
+			}
+		}
+		allTools = filtered
+	}
 	var finalContent string
 
 	a.mu.RLock()

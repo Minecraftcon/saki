@@ -16,7 +16,7 @@ const (
 )
 
 func isReadOnlyTool(name string) bool {
-	return name == "read_file" || name == "list_dir" || name == "grep_search" || name == "run_command" || name == "manage_task"
+	return name == "read_file" || name == "list_dir" || name == "grep_search" || name == "run_command" || name == "manage_task" || name == "web"
 }
 
 func buildTools(mode Mode, regTools []llm.ToolDef, needsSessionName bool) []llm.ToolDef {

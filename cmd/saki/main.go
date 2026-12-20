@@ -134,6 +134,7 @@ func main() {
 			log.Fatalf("local target: %v", err)
 		}
 		reg.Register(lt)
+		reg.Register(target.NewWebTarget())
 	}
 	if httpURL != "" {
 		reg.Register(target.NewHTTPTarget("http", httpURL))
@@ -166,9 +167,21 @@ func main() {
 	}
 
 	absTarget, _ := filepath.Abs(cfg.Target)
+	// Effective system prompt: sysprompt.json Base (when set) replaces the
+	// built-in default, Extra is appended, then skill/AGENTS.md context.
 	sysPrompt := cfg.SystemPrompt
-	if ctxExtra := skills.Load(absTarget).FormatPromptContext(); ctxExtra != "" {
-		sysPrompt += ctxExtra
+	if sp, err := config.LoadSysPromptConfig(); err == nil {
+		if strings.TrimSpace(sp.Base) != "" {
+			sysPrompt = sp.Base
+		}
+		if strings.TrimSpace(sp.Extra) != "" {
+			sysPrompt += "\n\n" + sp.Extra
+		}
+	}
+	if config.SettingBool(config.LoadSettingsValues(), "agent.load_skills", true) {
+		if ctxExtra := skills.Load(absTarget).FormatPromptContext(); ctxExtra != "" {
+			sysPrompt += ctxExtra
+		}
 	}
 	ag := agent.New(prov, reg, cfg.Model, sysPrompt, cfg.MaxTurns)
 	if rcfg, rerr := config.LoadReasoningConfig(); rerr == nil {
