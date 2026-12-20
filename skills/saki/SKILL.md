@@ -391,7 +391,8 @@ autocompletes the selection, `Enter` runs it. With no suggestions active,
 - **PickMany** (model enablement): `Space` toggles, `Enter` confirms the set,
   `Esc` cancels. Currently enabled items start pre-checked.
 - **Field** (forms): single-line input, `Esc`/`Ctrl+C` cancels the whole form.
-- **Quick-menus** (non-modal, under/above chatbox): `/reasoning` meter —
+- **Quick-menus** (non-modal, under/above chatbox — rendered while idle *and* mid-run; the HIL outside-write approval (§2.2) only appears mid-run):
+  `/reasoning` meter —
   `Space` enable/disable, `←`/`→` (or `h`/`l`) effort level, `m` toggles
   provider↔model scope, `Enter` save, `Esc` cancel (meter greys out when
   disabled); `/vision` — `Space` toggle multimodal, `Enter` save, `Esc` cancel.

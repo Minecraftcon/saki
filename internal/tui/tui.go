@@ -567,6 +567,22 @@ func (ap *app) draw() {
 		} else if ap.escHint {
 			addExtra(fmt.Sprintf("%s(Esc to cancel)%s", dim, reset))
 		}
+		// Quick-menus must also render while running — the HIL
+		// outside-write approval menu only ever appears mid-run, and
+		// without this it was set/consuming keys but invisible, leaving
+		// the agent blocked on a prompt the user could not see.
+		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuAbove {
+			rows := make([][]components.StyledCell, 0, len(promptRows)+4)
+			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+				rows = append(rows, components.ParseANSILine(qline, ap.sv.BaseStyle))
+			}
+			promptRows = append(rows, promptRows...)
+		}
+		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuBelow {
+			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+				addExtra(qline)
+			}
+		}
 		ap.sv.Screen.HideCursor()
 	} else {
 		// Collapse tall pasted drafts into a highlighted chip, keeping the
