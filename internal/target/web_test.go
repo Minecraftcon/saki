@@ -2,9 +2,12 @@ package target
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -107,6 +110,44 @@ func TestSearchTinyFishEnvPlaceholderExpanded(t *testing.T) {
 	}
 	if gotKey != "env-secret" {
 		t.Errorf("X-API-Key = %q, want expanded env value", gotKey)
+	}
+}
+
+// Execute must attribute results to the provider that actually served
+// them, so models don't misreport e.g. TinyFish results as DuckDuckGo.
+func TestExecuteAnnotatesProvider(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"results":[{"position":1,"title":"T","url":"https://x.example","snippet":"s"}]}`)
+	}))
+	defer srv.Close()
+
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir, err := config.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	webJSON := fmt.Sprintf(`{"search_provider":"tinyfish","fetch_provider":"direct","providers":{"tinyfish":{"api_key":"k","base_url":%q}}}`, srv.URL)
+	if err := os.WriteFile(filepath.Join(dir, "web.json"), []byte(webJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := testWebTarget().Execute(context.Background(), "web",
+		json.RawMessage(`{"action":"search","query":"q","max_results":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "[web search via tinyfish]\n") {
+		t.Errorf("search annotation missing: %q", out)
+	}
+
+	// Errors are not annotated (they already name the provider).
+	out, err = testWebTarget().Execute(context.Background(), "web",
+		json.RawMessage(`{"action":"search","query":"q","provider":"brave"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "error:") || strings.Contains(out, "[web search via") {
+		t.Errorf("error result should be unannotated error text: %q", out)
 	}
 }
 

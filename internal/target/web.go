@@ -63,39 +63,55 @@ func (w *WebTarget) Execute(ctx context.Context, toolName string, args json.RawM
 	}
 	cfg, _ := config.LoadWebConfig()
 
+	// Every non-error result is prefixed with the provider that actually
+	// served it, so the model/user never has to guess (or misattribute a
+	// keyed provider's results to the keyless fallback, or vice versa).
+	annotate := func(action, prov, out string) string {
+		if strings.HasPrefix(out, "error:") {
+			return out
+		}
+		return fmt.Sprintf("[web %s via %s]\n%s", action, prov, out)
+	}
+
 	switch p.Action {
 	case "search":
 		if strings.TrimSpace(p.Query) == "" {
 			return "error: query is required for action=search", nil
 		}
-		prov := p.Provider
+		prov := strings.ToLower(p.Provider)
 		if prov == "" {
-			prov = cfg.SearchProvider
+			prov = strings.ToLower(cfg.SearchProvider)
 		}
-		switch strings.ToLower(prov) {
+		switch prov {
 		case "tavily":
-			return w.searchTavily(ctx, cfg.Providers["tavily"], p.Query, p.MaxResults)
+			out, err := w.searchTavily(ctx, cfg.Providers["tavily"], p.Query, p.MaxResults)
+			return annotate("search", "tavily", out), err
 		case "brave":
-			return w.searchBrave(ctx, cfg.Providers["brave"], p.Query, p.MaxResults)
+			out, err := w.searchBrave(ctx, cfg.Providers["brave"], p.Query, p.MaxResults)
+			return annotate("search", "brave", out), err
 		case "tinyfish":
-			return w.searchTinyFish(ctx, cfg.Providers["tinyfish"], p.Query, p.MaxResults)
+			out, err := w.searchTinyFish(ctx, cfg.Providers["tinyfish"], p.Query, p.MaxResults)
+			return annotate("search", "tinyfish", out), err
 		default:
-			return w.searchDuckDuckGo(ctx, p.Query, p.MaxResults)
+			out, err := w.searchDuckDuckGo(ctx, p.Query, p.MaxResults)
+			return annotate("search", "duckduckgo", out), err
 		}
 
 	case "fetch":
 		if strings.TrimSpace(p.URL) == "" {
 			return "error: url is required for action=fetch", nil
 		}
-		prov := p.Provider
+		prov := strings.ToLower(p.Provider)
 		if prov == "" {
-			prov = cfg.FetchProvider
+			prov = strings.ToLower(cfg.FetchProvider)
 		}
-		switch strings.ToLower(prov) {
+		switch prov {
 		case "tinyfish":
-			return w.fetchTinyFish(ctx, cfg.Providers["tinyfish"], p.URL)
+			out, err := w.fetchTinyFish(ctx, cfg.Providers["tinyfish"], p.URL)
+			return annotate("fetch", "tinyfish", out), err
 		default:
-			return w.fetchDirect(ctx, p.URL)
+			out, err := w.fetchDirect(ctx, p.URL)
+			return annotate("fetch", "direct", out), err
 		}
 
 	default:
