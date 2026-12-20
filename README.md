@@ -50,9 +50,8 @@ API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 
 - `/provider` — Switch provider or add from 200+ OpenAI/Anthropic-compatible presets
 - `/models` — Switch model or fetch/toggle models from the provider
-- `/web` — Web search/fetch providers and API keys (`web.json`; separate from `/settings`)
 - `/sessions` — Browse and resume saved sessions for the current directory
-- `/settings` — Configure appearance, themes, tools, and agent settings
+- `/settings` — Configure appearance, themes, tools (incl. the Web search/fetch section), and agent settings
 - `/targets`, `/tools`, `/help`, `/exit`
 - **Shortcuts**: `Alt+Enter` / `Ctrl+J` (newline), `Ctrl+E` (external editor), `Esc` 2x (cancel running prompt), `Ctrl+C` 2x (exit), mouse drag (select & copy).
 
@@ -76,7 +75,7 @@ API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 
 - `~/.config/saki/providers.json` — Custom providers
 - `~/.config/saki/models.json` — Enabled models per provider
-- `~/.config/saki/settings.json` — Module settings (Tools/Appearance/Agent categories in `/settings`; `web.*` keys are a mirror of `web.json`, kept in sync by the `/web` menu)
+- `~/.config/saki/settings.json` — Module settings (Tools/Appearance/Agent categories in `/settings`; the Web section under Tools mirrors into `web.json` on save)
 - `~/.config/saki/web.json` — Web search/fetch providers (keyless `duckduckgo`/`direct` by default; optional keyed `tinyfish`/`tavily`/`brave`, keys may use `{ENV_VAR}` expansion)
 - `~/.config/saki/tools.json` — Per-tool disables (`{"disabled":{"<tool>":true}}`)
 - `~/.config/saki/sysprompt.json` — Structured system prompt (`base` replaces the built-in prompt, `extra` is appended)

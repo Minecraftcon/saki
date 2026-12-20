@@ -7,19 +7,36 @@ import (
 	"saki/internal/config"
 )
 
-// Web has its own /web menu; it must not reappear in the generic
-// /settings registry (which would create a second, conflicting editor).
-func TestWebNotInSettingsRegistry(t *testing.T) {
+// Web is a separate section under the Tools category in /settings:
+// it must not be a top-level category, and every web.* key must live
+// under Tools (and nowhere else).
+func TestWebSettingsUnderTools(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := NewManager()
+	want := map[string]bool{
+		"web.search_provider": true,
+		"web.fetch_provider":  true,
+		"web.tinyfish_key":    true,
+		"web.tavily_key":      true,
+		"web.brave_key":       true,
+	}
+	found := map[string]bool{}
 	for _, cat := range m.Settings.Categories() {
 		if cat == "Web" {
-			t.Fatal("/settings registry still has a Web category; web belongs to the /web menu")
+			t.Fatal("/settings has a top-level Web category; web belongs under Tools")
 		}
 		for _, it := range m.Settings.ByCategory(cat) {
 			if strings.HasPrefix(it.Key, "web.") {
-				t.Fatalf("setting %q leaked into /settings category %q", it.Key, cat)
+				if cat != "Tools" {
+					t.Fatalf("setting %q is in category %q, want Tools", it.Key, cat)
+				}
+				found[it.Key] = true
 			}
+		}
+	}
+	for k := range want {
+		if !found[k] {
+			t.Errorf("web setting %q missing from Tools category", k)
 		}
 	}
 }

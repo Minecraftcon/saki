@@ -36,7 +36,6 @@ var commands = []slashCommand{
 	{name: "/provider", desc: "switch LLM provider"},
 	{name: "/reasoning", desc: "configure reasoning controls"},
 	{name: "/vision", desc: "toggle multimodal image support"},
-	{name: "/web", desc: "configure web search & fetch"},
 	{name: "/sessions", desc: "list and resume sessions"},
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
@@ -984,10 +983,6 @@ func (ap *app) handleSlash(cmd string) bool {
 	case "/vision":
 		ap.editVision()
 		return false
-	case "/web":
-		ap.editWeb()
-		ap.recompose()
-		ap.sv.Screen.Sync()
 	case "/settings":
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
 		ap.applySettings()
@@ -1203,121 +1198,6 @@ func (ap *app) pickProvider() {
 			_ = config.SaveState(config.State{Provider: chosenProv, Model: models[mIdx]})
 			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[mIdx], reset))
 		}
-	}
-}
-
-// editWeb is the dedicated /web menu: search/fetch provider selection and
-// per-provider API keys/base URLs, persisted to web.json (mirrored into
-// settings.json web.* keys). Keyless providers (duckduckgo/direct) need no
-// key; keyed providers fall back to them when no key is configured.
-func (ap *app) editWeb() {
-	cfg, _ := config.LoadWebConfig()
-	if cfg.Providers == nil {
-		cfg.Providers = map[string]config.WebProviderConfig{}
-	}
-	prov := func(name string) config.WebProviderConfig { return cfg.Providers[name] }
-	masked := func(s string) string {
-		if strings.TrimSpace(s) == "" {
-			return "not set"
-		}
-		return fmt.Sprintf("set (%d chars)", len(s))
-	}
-	orDefault := func(s string) string {
-		if strings.TrimSpace(s) == "" {
-			return "(default)"
-		}
-		return s
-	}
-	save := func() {
-		_ = config.SaveWebConfig(cfg)
-		// Mirror into settingsVals so /settings and any later SaveSettings
-		// stay consistent with web.json.
-		ap.settingsVals["web.search_provider"] = cfg.SearchProvider
-		ap.settingsVals["web.fetch_provider"] = cfg.FetchProvider
-		ap.settingsVals["web.tinyfish_key"] = prov("tinyfish").APIKey
-		ap.settingsVals["web.tavily_key"] = prov("tavily").APIKey
-		ap.settingsVals["web.brave_key"] = prov("brave").APIKey
-		_ = components.SaveSettings(ap.settingsVals)
-	}
-
-	changed := false
-	for {
-		labels := []string{
-			fmt.Sprintf("Search provider     %s", cfg.SearchProvider),
-			fmt.Sprintf("Fetch provider      %s", cfg.FetchProvider),
-			fmt.Sprintf("TinyFish API key    %s", masked(prov("tinyfish").APIKey)),
-			fmt.Sprintf("Tavily API key      %s", masked(prov("tavily").APIKey)),
-			fmt.Sprintf("Brave API key       %s", masked(prov("brave").APIKey)),
-			fmt.Sprintf("TinyFish base URL   %s", orDefault(prov("tinyfish").BaseURL)),
-			fmt.Sprintf("Tavily base URL     %s", orDefault(prov("tavily").BaseURL)),
-			fmt.Sprintf("Brave base URL      %s", orDefault(prov("brave").BaseURL)),
-		}
-		idx := components.TcellPickOne(ap.sv.Screen, "Web (search & fetch)", labels)
-		if idx < 0 {
-			break
-		}
-		editKeyField := func(title, label, hint string, apply func(string)) {
-			v, ok := components.TcellField(ap.sv.Screen, title, label, hint)
-			if !ok {
-				return
-			}
-			apply(strings.TrimSpace(v))
-			changed = true
-			save()
-		}
-		switch idx {
-		case 0:
-			if oIdx := components.TcellPickOne(ap.sv.Screen, "Search provider", []string{"duckduckgo", "tinyfish", "tavily", "brave"}); oIdx >= 0 {
-				cfg.SearchProvider = []string{"duckduckgo", "tinyfish", "tavily", "brave"}[oIdx]
-				changed = true
-				save()
-			}
-		case 1:
-			if oIdx := components.TcellPickOne(ap.sv.Screen, "Fetch provider", []string{"direct", "tinyfish"}); oIdx >= 0 {
-				cfg.FetchProvider = []string{"direct", "tinyfish"}[oIdx]
-				changed = true
-				save()
-			}
-		case 2:
-			editKeyField("TinyFish", "API Key (empty clears): ", "{TINYFISH_API_KEY} or paste key", func(v string) {
-				pc := prov("tinyfish")
-				pc.APIKey = v
-				cfg.Providers["tinyfish"] = pc
-			})
-		case 3:
-			editKeyField("Tavily", "API Key (empty clears): ", "{TAVILY_API_KEY} or paste key", func(v string) {
-				pc := prov("tavily")
-				pc.APIKey = v
-				cfg.Providers["tavily"] = pc
-			})
-		case 4:
-			editKeyField("Brave", "API Key (empty clears): ", "{BRAVE_API_KEY} or paste key", func(v string) {
-				pc := prov("brave")
-				pc.APIKey = v
-				cfg.Providers["brave"] = pc
-			})
-		case 5:
-			editKeyField("TinyFish", "Base URL (empty = default): ", "", func(v string) {
-				pc := prov("tinyfish")
-				pc.BaseURL = v
-				cfg.Providers["tinyfish"] = pc
-			})
-		case 6:
-			editKeyField("Tavily", "Base URL (empty = default): ", "", func(v string) {
-				pc := prov("tavily")
-				pc.BaseURL = v
-				cfg.Providers["tavily"] = pc
-			})
-		case 7:
-			editKeyField("Brave", "Base URL (empty = default): ", "", func(v string) {
-				pc := prov("brave")
-				pc.BaseURL = v
-				cfg.Providers["brave"] = pc
-			})
-		}
-	}
-	if changed {
-		ap.appendTranscript(fmt.Sprintf("%sweb: search=%s fetch=%s%s\n\n", dim, cfg.SearchProvider, cfg.FetchProvider, reset))
 	}
 }
 
