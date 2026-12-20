@@ -1,0 +1,4 @@
+line one: ALPHA-CHANGED
+line two: beta
+line three: gamma
+line four: DELTA-CHANGED

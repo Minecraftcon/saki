@@ -1,0 +1,5 @@
+line one: unchanged
+line two: REPLACED by self-test
+line three: unchanged
+line four: REPLACED by self-test too
+line five: unchanged

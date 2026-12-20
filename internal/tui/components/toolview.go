@@ -161,7 +161,23 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		if strings.HasPrefix(result, "error: ") {
 			return fmt.Sprintf("  %s× Task failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
 		}
-		return fmt.Sprintf("  %s·%s Task %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
+		var mp struct {
+			Action string `json:"action"`
+			TaskID string `json:"task_id"`
+		}
+		_ = json.Unmarshal(args, &mp)
+		switch mp.Action {
+		case "status":
+			return fmt.Sprintf("  %s·%s Checked %s%s%s\n", t.Dim, Reset, t.Dim, mp.TaskID, Reset)
+		case "kill":
+			return fmt.Sprintf("  %s·%s Killed %s%s%s\n", t.Dim, Reset, t.Dim, mp.TaskID, Reset)
+		case "send_input":
+			return fmt.Sprintf("  %s·%s Sent input to %s%s%s\n", t.Dim, Reset, t.Dim, mp.TaskID, Reset)
+		case "list":
+			return fmt.Sprintf("  %s·%s Listed tasks\n", t.Dim, Reset)
+		default:
+			return fmt.Sprintf("  %s·%s Task %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
+		}
 	case "run_command":
 		bgNote := ""
 		if strings.Contains(result, `"status": "backgrounded"`) {

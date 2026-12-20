@@ -124,15 +124,20 @@ build_one() {
     arm="${4:-}"
 
     mkdir -p "$(dirname -- "$out")"
-    echo "Building $out (GOOS=$os GOARCH=$arch CGO_ENABLED=0${arm:+ GOARM=$arm})..."
+    cgo="${CGO_ENABLED:-0}"
+    vcs_flag=""
+    if [ "$os" = "android" ] || [ "$IS_TERMUX" -eq 1 ]; then
+        vcs_flag="-buildvcs=false"
+    fi
+    echo "Building $out (GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo${arm:+ GOARM=$arm}${vcs_flag:+ $vcs_flag})..."
 
     # shellcheck disable=SC2086
     if [ "$arch" = "arm" ] && [ -n "$arm" ]; then
-        CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOARM="$arm" \
-            go build -trimpath -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
+        CGO_ENABLED="$cgo" GOOS="$os" GOARCH="$arch" GOARM="$arm" \
+            go build -trimpath $vcs_flag -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
     else
-        CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-            go build -trimpath -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
+        CGO_ENABLED="$cgo" GOOS="$os" GOARCH="$arch" \
+            go build -trimpath $vcs_flag -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
     fi
 }
 

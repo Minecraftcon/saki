@@ -14,6 +14,7 @@ import (
 	"saki/internal/agent"
 	"saki/internal/config"
 	"saki/internal/llm"
+	"saki/internal/target"
 	"saki/internal/tui/components"
 )
 
@@ -121,6 +122,8 @@ type app struct {
 	escAt     time.Time
 	expanded    bool
 	pasting     bool
+	pasteStart  int
+	pasteEnd    int
 	activeQuick components.QuickMenu
 }
 
@@ -255,7 +258,18 @@ func Run(ctx context.Context, opts Options) error {
 				ap.draw()
 
 			case *tcell.EventPaste:
-				ap.pasting = e.Start()
+				if e.Start() {
+					ap.pasting = true
+					ap.pasteStart = ap.cursor
+				} else {
+					ap.pasting = false
+					if ap.cursor > ap.pasteStart {
+						pasted := string(ap.buf[ap.pasteStart:ap.cursor])
+						if strings.Count(pasted, "\n") >= 6 {
+							ap.pasteEnd = ap.cursor
+						}
+					}
+				}
 
 			case *tcell.EventMouse:
 				btns := e.Buttons()
@@ -375,6 +389,14 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		// Fit diffs to the real terminal width and live Ctrl+O state.
 		w, _ := ap.sv.Screen.Size()
 		ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+		if ev.ToolName == "run_command" && strings.Contains(ev.ToolResult, `"status": "backgrounded"`) {
+			var bg struct {
+				TaskID string `json:"task_id"`
+			}
+			if json.Unmarshal([]byte(ev.ToolResult), &bg) == nil && bg.TaskID != "" {
+				ap.appendTranscript("\x00BG:" + bg.TaskID + "\x00\n")
+			}
+		}
 		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" && ap.toolCount > 0 {
 			ap.toolCount--
 		}
@@ -438,6 +460,7 @@ func (ap *app) draw() {
 	if ap.cmdLiveActive && ap.cmdLiveBuf.Len() > 0 {
 		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), w)
 	}
+	transcript = ap.resolveBackgroundMarkers(transcript, w)
 	if ap.streaming && ap.streamBuf.Len() > 0 {
 		if ap.markdownEnabled() {
 			transcript += "\n" + ap.ui.MarkdownWidth(ap.streamBuf.String(), w)
@@ -499,19 +522,37 @@ func (ap *app) draw() {
 			}
 			curRow = 1
 			curCol = 2
-		} else if bufLines > maxPromptLines {
-			lastNL := strings.LastIndexByte(rawBuf, '\n')
-			pastedLines := strings.Count(rawBuf[:lastNL+1], "\n")
-			trailing := rawBuf[lastNL+1:]
+		} else if ap.pasteEnd > 0 && ap.pasteEnd <= len(ap.buf) {
+			pastedLines := strings.Count(string(ap.buf[:ap.pasteEnd]), "\n") + 1
+			trailing := string(ap.buf[ap.pasteEnd:])
 			chipBg := "\033[48;2;46;46;56m"
 			chip := fmt.Sprintf("%s%s[~Pasted %d lines]%s", chipBg, ap.theme.Accent, pastedLines, reset)
-			prefixPlain := fmt.Sprintf("> [~Pasted %d lines] ", pastedLines)
 			line := fmt.Sprintf("%s>%s %s %s", ap.theme.Bold, reset, chip, trailing)
-			innerRows = [][]components.StyledCell{
-				components.ParseANSILine(line, ap.sv.BaseStyle),
+			allCells := components.ParseANSILine(line, ap.sv.BaseStyle)
+			for i := 0; i < len(allCells); i += w {
+				end := i + w
+				if end > len(allCells) {
+					end = len(allCells)
+				}
+				innerRows = append(innerRows, allCells[i:end])
 			}
+			if len(innerRows) == 0 {
+				innerRows = [][]components.StyledCell{nil}
+			}
+			totalLen := len(allCells)
+			curRow = 1 + (totalLen / w)
+			curCol = totalLen % w
+			if curCol >= w {
+				curCol = w - 1
+			}
+		} else if bufLines > maxPromptLines {
+			chipBg := "\033[48;2;46;46;56m"
+			chip := fmt.Sprintf("%s%s[~Pasted %d lines]%s", chipBg, ap.theme.Accent, bufLines, reset)
+			line := fmt.Sprintf("%s>%s %s ", ap.theme.Bold, reset, chip)
+			allCells := components.ParseANSILine(line, ap.sv.BaseStyle)
+			innerRows = [][]components.StyledCell{allCells}
 			curRow = 1
-			curCol = len([]rune(prefixPlain)) + len([]rune(trailing))
+			curCol = len(allCells)
 			if curCol >= w {
 				curCol = w - 1
 			}
@@ -1356,6 +1397,88 @@ func stripNonSGR(s string) string {
 	return sb.String()
 }
 
+func (ap *app) resolveBackgroundMarkers(transcript string, width int) string {
+	if !strings.Contains(transcript, "\x00BG:") {
+		return transcript
+	}
+	innerW := width - 6
+	if innerW < 24 {
+		innerW = 24
+	}
+	tasksByID := map[string]target.TaskInfo{}
+	for _, tgt := range ap.opts.Agent.Registry().Targets() {
+		lt, ok := tgt.(*target.LocalTarget)
+		if !ok || lt.Tasks() == nil {
+			continue
+		}
+		for _, info := range lt.Tasks().List() {
+			tasksByID[info.TaskID] = info
+		}
+	}
+	lines := strings.Split(transcript, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(line, "\x00BG:") && strings.HasSuffix(line, "\x00") {
+			id := line[len("\x00BG:") : len(line)-1]
+			info, ok := tasksByID[id]
+			if !ok {
+				continue
+			}
+			block := ap.formatSingleBackgroundTask(info, innerW)
+			if block != "" {
+				out = append(out, strings.TrimSuffix(block, "\n"))
+			}
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func (ap *app) formatSingleBackgroundTask(info target.TaskInfo, innerW int) string {
+	secs := info.ElapsedMs / 1000
+	var lines []string
+	for _, rl := range strings.Split(strings.ReplaceAll(info.OutputTail, "\r\n", "\n"), "\n") {
+		if idx := strings.LastIndexByte(rl, '\r'); idx >= 0 {
+			rl = rl[idx+1:]
+		}
+		rl = stripNonSGR(rl)
+		rl = strings.ReplaceAll(rl, "\t", "    ")
+		if strings.TrimSpace(rl) == "" {
+			continue
+		}
+		lines = append(lines, rl)
+	}
+	if !ap.expanded {
+		latest := ""
+		if len(lines) > 0 {
+			latest = " " + components.ClampANSI(lines[len(lines)-1], innerW-12)
+		}
+		return fmt.Sprintf("  %s·%s %s%s%s %s(%ds, %s)%s%s\n", ap.theme.Dim, reset, ap.theme.Accent, info.TaskID, reset, ap.theme.Dim, secs, info.Status, reset, latest)
+	}
+	omitted := 0
+	if len(lines) > 5 {
+		omitted = len(lines) - 5
+		lines = lines[len(lines)-5:]
+	}
+	var sb strings.Builder
+	hdr := components.ClampANSI(fmt.Sprintf("%s (%ds, %s) %s", info.TaskID, secs, info.Status, strings.Join(strings.Fields(info.Command), " ")), innerW)
+	fmt.Fprintf(&sb, "  %s┌─%s %s%s%s\n", ap.theme.Border, reset, ap.theme.Dim, hdr, reset)
+	if omitted > 0 {
+		fmt.Fprintf(&sb, "  %s│%s %s… (%d earlier lines)%s\n", ap.theme.Border, reset, ap.theme.Dim, omitted, reset)
+	}
+	for _, line := range lines {
+		clamped := components.ClampANSI(line, innerW)
+		if strings.Contains(clamped, "\033[") {
+			fmt.Fprintf(&sb, "  %s│%s %s%s\n", ap.theme.Border, reset, clamped, reset)
+		} else {
+			fmt.Fprintf(&sb, "  %s│%s %s\n", ap.theme.Border, reset, clamped)
+		}
+	}
+	fmt.Fprintf(&sb, "  %s└%s\n", ap.theme.Border, strings.Repeat("─", innerW+1)+reset)
+	return sb.String()
+}
+
 func (ap *app) formatLiveTTY(raw string, width int) string {
 	innerW := width - 6
 	if innerW < 24 {
@@ -1376,7 +1499,9 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 		}
 		lines = append(lines, rl)
 	}
+	omitted := 0
 	if len(lines) > 5 {
+		omitted = len(lines) - 5
 		lines = lines[len(lines)-5:]
 	}
 	var sb strings.Builder
@@ -1385,6 +1510,9 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 		header = components.ClampANSI(ap.cmdLiveCmd, innerW)
 	}
 	fmt.Fprintf(&sb, "  %s┌─%s %s%s%s\n", ap.theme.Border, reset, ap.theme.Dim, header, reset)
+	if omitted > 0 {
+		fmt.Fprintf(&sb, "  %s│%s %s… (%d earlier lines)%s\n", ap.theme.Border, reset, ap.theme.Dim, omitted, reset)
+	}
 	for _, line := range lines {
 		clamped := components.ClampANSI(line, innerW)
 		if strings.Contains(clamped, "\033[") {

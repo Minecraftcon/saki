@@ -173,6 +173,7 @@ type ScreenView struct {
 
 	lastW     int
 	lastH     int
+	lastTRows int
 	selecting bool
 	hasSel    bool
 	selStartX int
@@ -381,6 +382,12 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 	if transcript != "" {
 		tRows = WrapStyledLines(transcript, w, sv.BaseStyle)
 	}
+	// If the user is scrolled up, compensate for newly appended lines so
+	// their viewport stays anchored on the exact text they are reading.
+	if sv.ScrollOffset > 0 && len(tRows) > sv.lastTRows && sv.lastTRows > 0 {
+		sv.ScrollOffset += len(tRows) - sv.lastTRows
+	}
+	sv.lastTRows = len(tRows)
 
 	bottomCount := len(promptRows) + len(extraRows)
 	availForTranscript := h - bottomCount
