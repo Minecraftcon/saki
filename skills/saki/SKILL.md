@@ -124,10 +124,31 @@ Every user prompt starts in **inspect** mode. Tool availability is gated by mode
 root (absolute paths or `../…`): reads stay root-scoped, writes go through an
 approval gate in `LocalTarget.resolveForWrite`:
 
-1. **Persisted rule** (`~/.config/saki/outside_writes.json`):
-   `{"rules":[{"dir":"/abs/dir","decision":"allow"|"deny"}]}` — applies to that
-   directory (the destination's parent at decision time) and everything under
-   it; longest matching directory wins. A match skips prompting entirely.
+1. **Persisted rule** (`~/.config/saki/workspace_rules.json`, formerly
+   `outside_writes.json` — auto-migrated on first save after upgrade):
+
+   ```json
+   {
+     "version": 1,
+     "rules": [{
+       "workspace": "/abs/target/root/that/was/active",
+       "dir": "/abs/outside/dir",
+       "decision": "allow",
+       "source": "tui-quickmenu",
+       "created_at": "2026-12-21T00:41:00Z",
+       "updated_at": "2026-12-21T00:41:00Z",
+       "hits": 2,
+       "last_used_at": "2026-12-21T00:42:10Z",
+       "last_path": "/abs/outside/dir/file.txt"
+     }]
+   }
+   ```
+
+   `dir` is the destination's parent at decision time; the rule applies to
+   that directory and everything under it (longest matching dir wins;
+   workspace-match is **not** required — `workspace` is audit metadata
+   recording where it was granted). `hits`/`last_used_at`/`last_path` update
+   on every ruled write. A match skips prompting entirely.
 2. **Live prompt** (no rule): TUI shows the `OutsideWriteQuickMenu` under the
    chatbox (same QuickMenu component family as `/reasoning`): **Yes** /
    **No** (safe default selection) / **Don't ask again, Yes** /
@@ -141,7 +162,7 @@ approval gate in `LocalTarget.resolveForWrite`:
    (`write outside workspace denied by human-in-the-loop approval: …`) — the
    agent should report it, not retry around it via shell tricks.
 
-Delete rules by editing `outside_writes.json` (or flip one by re-approving:
+Delete rules by editing `workspace_rules.json` (or flip one by re-approving:
 newest `Remember` for a directory replaces its previous decision).
 
 ---
@@ -164,7 +185,7 @@ startup unless noted “live”.
 | `sysprompt.json` | Structured system prompt `base`+`extra` | startup |
 | `reasoning.json` | Think-mode effort rules per provider/model | startup + on `/reasoning` save |
 | `capabilities.json` | Per-model multimodal (vision) overrides | session setup / `/vision` save |
-| `outside_writes.json` | Persisted human-in-the-loop outside-workspace write decisions (“don’t ask again”) | **live** (loaded before every outside write) |
+| `workspace_rules.json` | Persisted human-in-the-loop outside-workspace write decisions (“don’t ask again”) with audit metadata (granting workspace, source, timestamps, hit counts) | **live** (loaded before every outside write) |
 | `themes/*.json` | Custom TUI themes | lazy-load; theme picker rescans |
 | `modules/` | External executable module manifests (`--manifest`) | startup |
 
@@ -684,7 +705,7 @@ as `mode` events — mirror the inspect→edit gating in any custom UI.
    (`enter_edit_mode`); `read_file` is target-root-scoped (no `../` escapes,
    no reading `~/.config/saki` from inside a target elsewhere). Writes
    *outside* the root are allowed only via the HIL gate (§2.2): check
-   `outside_writes.json` rules first, then whether a human denied the prompt
+   `workspace_rules.json` rules first, then whether a human denied the prompt
    (answer is in the transcript) — in `serve` mode outside writes always deny.
 5. **Images come back as “non-text file”** — model isn't multimodal: enable via
    `/vision` (writes `capabilities.json`) or fix the name heuristics (§7).

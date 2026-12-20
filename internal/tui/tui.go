@@ -185,6 +185,7 @@ func Run(ctx context.Context, opts Options) error {
 	for _, t := range opts.Agent.Registry().Targets() {
 		if lt, ok := t.(*target.LocalTarget); ok {
 			lt.SetOutsideWriteApprover(ap.requestOutsideApproval)
+			lt.SetOutsideWriteSource("tui-quickmenu")
 		}
 	}
 	ap.applySettings()

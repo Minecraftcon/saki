@@ -180,6 +180,7 @@ func main() {
 		for _, t := range reg.Targets() {
 			if lt, ok := t.(*target.LocalTarget); ok {
 				lt.SetOutsideWriteApprover(stdinOutsideWriteApprover(stdin))
+				lt.SetOutsideWriteSource("stdin")
 			}
 		}
 	}

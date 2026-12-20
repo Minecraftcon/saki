@@ -117,7 +117,7 @@ const (
 // OutsideWriteApprover asks a human (TUI quick-menu, or stdin in passive
 // mode) whether a write to absPath may proceed. Returning an *Always
 // decision persists the choice for the destination directory
-// (~/.config/saki/outside_writes.json) so future writes there skip the prompt.
+// (~/.config/saki/workspace_rules.json) so future writes there skip the prompt.
 type OutsideWriteApprover func(ctx context.Context, absPath string) OutsideWriteDecision
 
 // LocalTarget exposes filesystem and shell tools scoped to a root directory.
@@ -126,12 +126,21 @@ type LocalTarget struct {
 	tasks     *TaskManager
 	outputSeq atomic.Int64
 	approver  OutsideWriteApprover
+	// approverSource labels who granted persisted rules ("tui-quickmenu",
+	// "stdin", …), recorded in workspace_rules.json for audit.
+	approverSource string
 }
 
 // SetOutsideWriteApprover installs the human-in-the-loop approver consulted
 // for writes outside the workspace root (nil = deny outside writes).
 func (l *LocalTarget) SetOutsideWriteApprover(fn OutsideWriteApprover) {
 	l.approver = fn
+}
+
+// SetOutsideWriteSource labels persisted rule provenance (recorded in
+// workspace_rules.json as "source").
+func (l *LocalTarget) SetOutsideWriteSource(source string) {
+	l.approverSource = source
 }
 
 // saveFullOutput writes out to the session output folder and returns its path.
@@ -264,9 +273,10 @@ func (l *LocalTarget) insideRoot(abs string) bool {
 // per-directory rule wins; otherwise the human approver is consulted, and
 // an *Always verdict is persisted for the destination directory.
 func (l *LocalTarget) decideOutsideWrite(ctx context.Context, abs string) OutsideWriteDecision {
-	if rules, err := config.LoadOutsideWrites(); err == nil {
-		if decision, ok := rules.DecisionForPath(abs); ok {
-			if decision == config.OutsideWriteAllow {
+	if rules, err := config.LoadWorkspaceRules(); err == nil {
+		if rule, _, ok := rules.MatchRule(abs); ok {
+			_ = rules.RecordHit(rule.Dir, abs) // audit: hits/last-used/last-path
+			if rule.Decision == config.WorkspaceRuleAllow {
 				return AllowOutsideOnce
 			}
 			return DenyOutsideOnce
@@ -275,12 +285,16 @@ func (l *LocalTarget) decideOutsideWrite(ctx context.Context, abs string) Outsid
 	if l.approver == nil {
 		return DenyOutsideOnce
 	}
+	source := l.approverSource
+	if source == "" {
+		source = "unknown"
+	}
 	dec := l.approver(ctx, abs)
 	switch dec {
 	case AllowOutsideAlways:
-		_ = config.SaveOutsideWriteRule(filepath.Dir(abs), config.OutsideWriteAllow)
+		_ = config.SaveWorkspaceRule(l.root, filepath.Dir(abs), config.WorkspaceRuleAllow, source)
 	case DenyOutsideAlways:
-		_ = config.SaveOutsideWriteRule(filepath.Dir(abs), config.OutsideWriteDeny)
+		_ = config.SaveWorkspaceRule(l.root, filepath.Dir(abs), config.WorkspaceRuleDeny, source)
 	}
 	return dec
 }
