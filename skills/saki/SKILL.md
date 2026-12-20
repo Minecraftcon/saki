@@ -186,6 +186,7 @@ startup unless noted “live”.
 | `reasoning.json` | Think-mode effort rules per provider/model | startup + on `/reasoning` save |
 | `capabilities.json` | Per-model multimodal (vision) overrides | session setup / `/vision` save |
 | `workspace_rules.json` | Persisted human-in-the-loop outside-workspace write decisions (“don’t ask again”) with audit metadata (granting workspace, source, timestamps, hit counts) | **live** (loaded before every outside write) |
+| `context.json` | Context-window sizes + auto-compaction trigger per provider/model (see §9) | **live** (re-read at every compaction check) |
 | `themes/*.json` | Custom TUI themes | lazy-load; theme picker rescans |
 | `modules/` | External executable module manifests (`--manifest`) | startup |
 
@@ -548,6 +549,69 @@ Per-model capability, stored in `capabilities.json`:
 - API: `GET|POST /v1/reasoning`.
 
 ---
+
+## 9. Context windows & compaction (`/compact`, auto at 85%)
+
+`context.json` declares context-window sizes and the fill ratio that triggers
+auto-compaction. **Model-specific settings are keyed by model ID alone —
+provider is ignored for model entries** (the same model via two providers
+shares one entry); a provider entry is only the fallback for models without
+their own entry:
+
+```json
+{
+  "default_context": 128000,
+  "trigger_ratio": 0.85,
+  "providers": { "openai": 128000, "NVIDIA NIM": 131072 },
+  "models": {
+    "gpt-4o-mini": { "context": 128000, "trigger": 0.9 },
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": { "context": 131072 }
+  }
+}
+```
+
+Resolution: model entry > provider entry > `default_context` > 128000;
+trigger likewise (model `trigger` > global `trigger_ratio` > **0.85**),
+clamped to (0, 1]. Token usage is estimated without a tokenizer
+(~4 chars/token over content/reasoning/tool args, +4/msg, +1000/image) —
+treat percentages as approximate.
+
+**Triggering:**
+
+- **Auto**: at the top of every agent turn, if estimated active-context
+  tokens ≥ trigger × context, compaction runs before the LLM call.
+- **Manual**: `/compact` in the TUI (async; shows “compacting”, then the
+  block; when idle look at status it reports usage/no-op reason). Available
+  in TUI only — passive `run` relies on auto-compaction.
+
+**What compaction does:** the provider is called once with a dedicated
+summarizer prompt (rules: preserve goal, standing rules/constraints,
+important data & facts verbatim, succeeded vs failed/blockers, user
+preferences, files/commands, pending steps) over the older messages
+(previous summary merged in on re-compaction). The kept tail is the most
+recent ~⅛ of the window (auto; tool call/result pairs are never split) or
+~250 tokens (manual). The result is stored on the session
+(`compaction{summary, from_index, model, auto, tokens_before,
+context_tokens, created_at}` in `session.json`).
+
+**Transcripts:** the **full un-compacted transcript remains in
+`session.json`** (`messages` is never mutated); what the model actually
+receives is the *active* transcript — system prompt + compaction block +
+kept tail — also written to **`<session_dir>/active_transcript.md`** at
+compaction time, and rendered in the TUI between dashed rules:
+
+```
+--------------------compaction---------------------------
+## Goal
+…
+---------------------------------------------------------
+```
+
+On resume/replay the block is re-inserted at its original position, so the
+visible history stays honest. A failed summarizer call is non-fatal: auto
+path logs an `error` event and continues un-compacted; manual reports the
+error. API: none dedicated — frontends can read compaction state from
+`session.json` / `GET /v1/sessions` payloads and trigger turns as usual.
 
 ## 10. Web search & fetch (`web` tool)
 

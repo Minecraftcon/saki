@@ -32,6 +32,12 @@ func Run(ctx context.Context, opts RunOptions) (string, error) {
 
 	reply, err := opts.Agent.Run(ctx, sessionID, opts.Prompt, func(ev agent.Event) {
 		switch ev.Type {
+		case "compaction":
+			fmt.Printf("\n%s\n\n", agent.CompactionBlockText(ev.Content))
+
+		case "compact_noop":
+			fmt.Printf("· %s\n", ev.Content)
+
 		case "reasoning":
 			if ev.Content != "" {
 				tokens := (len([]rune(ev.Content)) + 3) / 4

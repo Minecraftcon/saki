@@ -139,6 +139,8 @@ func (s *SessionStore) Save(sess *Session) error {
 	clone := &Session{
 		ID:         sess.ID,
 		Name:       sess.Name,
+		Mode:       sess.Mode,
+		Goal:       sess.Goal,
 		TargetDir:  sess.TargetDir,
 		Provider:   sess.Provider,
 		Model:      sess.Model,
@@ -147,6 +149,7 @@ func (s *SessionStore) Save(sess *Session) error {
 		CreatedAt:  sess.CreatedAt,
 		UpdatedAt:  sess.UpdatedAt,
 		Messages:   append([]llm.Message(nil), sess.Messages...),
+		Compaction: sess.Compaction,
 	}
 	spillLargeDiffs(dir, clone)
 

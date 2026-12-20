@@ -39,6 +39,9 @@ type Session struct {
 	CreatedAt  time.Time     `json:"created_at"`
 	UpdatedAt  time.Time     `json:"updated_at"`
 	Messages   []llm.Message `json:"messages"`
+	// Compaction, when set, means ActiveMessages() (not Messages) is what
+	// the model sees; Messages keeps the full un-compacted transcript.
+	Compaction *CompactionState `json:"compaction,omitempty"`
 	mu         sync.Mutex
 }
 
@@ -271,11 +274,19 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	}
 
 	for turn := 0; a.maxTurns <= 0 || turn < a.maxTurns; turn++ {
+		// Auto-compaction: when the active context crosses the configured
+		// fill ratio (default 85% of the resolved context window), replace
+		// older history with a summary. Full transcript stays on disk;
+		// ActiveMessages() below is the compacted view. Best-effort: a
+		// failed compaction leaves the un-compacted context in place.
+		if _, cerr := a.compactLocked(ctx, sess, onEvent, true); cerr != nil && onEvent != nil {
+			onEvent(Event{Type: "error", Error: "auto-compaction: " + cerr.Error()})
+		}
 		var resp llm.ChatResponse
 		var err error
 		req := llm.ChatRequest{
 			Model:           model,
-			Messages:        sess.Messages,
+			Messages:        sess.ActiveMessages(),
 			Tools:           buildTools(mode, allTools, sess.Name == ""),
 			ReasoningEffort: reasoningEffort,
 		}

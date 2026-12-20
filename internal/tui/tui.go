@@ -37,6 +37,7 @@ var commands = []slashCommand{
 	{name: "/reasoning", desc: "configure reasoning controls"},
 	{name: "/vision", desc: "toggle multimodal image support"},
 	{name: "/sessions", desc: "list and resume sessions"},
+	{name: "/compact", desc: "compact context (auto at 85% full)"},
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
 	{name: "/tools", desc: "list available tools"},
@@ -348,6 +349,10 @@ func (ap *app) appendTranscript(s string) {
 
 func (ap *app) handleAgentEvent(ev agent.Event) {
 	switch ev.Type {
+	case "compaction":
+		ap.appendTranscript("\n" + agent.CompactionBlockText(ev.Content) + "\n\n")
+	case "compact_noop":
+		ap.appendTranscript(fmt.Sprintf("%s%s%s\n\n", dim, ev.Content, reset))
 	case "reasoning_delta":
 		if !ap.reasoningShown() {
 			return
@@ -952,7 +957,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		ap.sv.ScrollReset()
 
 		if strings.HasPrefix(val, "/") {
-			return ap.handleSlash(val)
+			return ap.handleSlash(val, agentEvents, agentDone)
 		}
 
 		ap.appendTranscript(ap.formatUserBlock(val))
@@ -998,7 +1003,7 @@ func (ap *app) withSuspended(fn func()) {
 	fn()
 }
 
-func (ap *app) handleSlash(cmd string) bool {
+func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone chan<- error) bool {
 	a := ap.opts.Agent
 	switch cmd {
 	case "/exit", "/quit":
@@ -1026,6 +1031,8 @@ func (ap *app) handleSlash(cmd string) bool {
 	case "/vision":
 		ap.editVision()
 		return false
+	case "/compact":
+		ap.startCompaction(agentEvents, agentDone)
 	case "/settings":
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
 		ap.applySettings()
@@ -1267,6 +1274,36 @@ func (ap *app) requestOutsideApproval(ctx context.Context, absPath string) targe
 	}
 }
 
+// startCompaction runs a manual compaction in the background (the
+// summarizer call can take seconds); completion arrives as a "compaction"
+// (or error / compact_noop) agent event, and agentDone resets running state.
+func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- error) {
+	if ap.running {
+		ap.appendTranscript(fmt.Sprintf("%scompaction unavailable while a run is active — auto-compaction triggers at 85%% of context%s\n\n", dim, reset))
+		return
+	}
+	sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID)
+	ap.running = true
+	ap.statusMsg = "compacting"
+	ap.streamBuf.Reset()
+	ctx, cancel := context.WithCancel(ap.ctx)
+	ap.runCancel = cancel
+	go func() {
+		defer cancel()
+		did, err := ap.opts.Agent.Compact(ctx, sess, func(ev agent.Event) {
+			agentEvents <- agentEvMsg{ev: ev}
+		})
+		switch {
+		case err != nil:
+			agentEvents <- agentEvMsg{ev: agent.Event{Type: "error", Error: "compaction: " + err.Error()}}
+		case !did:
+			used, limit, ratio := ap.opts.Agent.ContextUsage(sess)
+			agentEvents <- agentEvMsg{ev: agent.Event{Type: "compact_noop", Content: fmt.Sprintf("nothing to compact yet — using ~%d of %d tokens (%.0f%%; auto-compaction at 85%%)", used, limit, ratio*100)}}
+		}
+		agentDone <- err
+	}()
+}
+
 func (ap *app) editVision() {
 	cfg, _ := config.LoadCapabilities()
 	model := ap.opts.Agent.Model()
@@ -1405,7 +1442,12 @@ func (ap *app) replaySession(sess *agent.Session) {
 			toolResults[m.ToolCallID] = m.Content
 		}
 	}
-	for _, m := range sess.Messages {
+	compactionShown := sess.Compaction == nil
+	for i, m := range sess.Messages {
+		if !compactionShown && i >= sess.Compaction.FromIndex {
+			ap.appendTranscript(agent.CompactionBlockText(sess.Compaction.Summary) + "\n\n")
+			compactionShown = true
+		}
 		switch m.Role {
 		case llm.RoleUser:
 			if strings.HasPrefix(strings.TrimSpace(m.Content), "<system ") {
