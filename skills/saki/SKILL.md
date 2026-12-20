@@ -426,8 +426,11 @@ Typical flows:
    Fireworks, DeepSeek, Mistral, xAI, Perplexity, Cerebras, SambaNova, Cohere,
    Mistral, Replicate, HuggingFace, Cloudflare, GitHub Models, and
    Anthropic-compatible variants…) → API key field (hint shows the conventional
-   env var; paste a literal or a `{VAR}` placeholder) → models auto-fetched
-   from `<base>/models` → toggle the ones to enable → lands on model picker.
+   env var; paste a literal or a `{VAR}` placeholder) → **context-window
+   prompt** (`128K`/`1M`/`128000`, Enter = 65K default, Esc skips; persisted
+   per-provider in `context.json`, drives auto-compaction) → models
+   auto-fetched from `<base>/models` → toggle the ones to enable → lands on
+   model picker.
 2. **Add fully custom**: `/provider` → `+ Custom (manual)` → Name, API Base,
    Kind (`openai`/`anthropic`), API key. If model fetch fails, type models
    comma-separated manually.
@@ -570,7 +573,15 @@ their own entry:
 }
 ```
 
-Resolution: model entry > provider entry > `default_context` > 128000;
+Resolution: model entry > provider entry > `default_context` > built-in
+**65000** (`config.DefaultContextTokens`). When a provider is added in the
+TUI (`/provider` → `+ Add new`), saki asks for its context window right after
+the API key: accepts explicit numbers (`128000`), suffixed values (`64K`,
+`128K`, `1M`, `1.5M`, optional `tokens` suffix/commas —
+`config.ParseContextSize`, K/M/G decimal), `Enter` stores the **65K**
+default, `Esc` skips (no provider entry); the answer persists to
+`providers{}` here and echoes `context -> N tokens` in the transcript.
+Re-asking/changing later: just edit `context.json` (model entries still win).
 trigger likewise (model `trigger` > global `trigger_ratio` > **0.85**),
 clamped to (0, 1]. Token usage is estimated without a tokenizer
 (~4 chars/token over content/reasoning/tool args, +4/msg, +1000/image) —

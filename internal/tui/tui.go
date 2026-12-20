@@ -1143,6 +1143,7 @@ func (ap *app) pickProvider() {
 	}
 
 	var chosenProv string
+	contextTokens := 0 // set only on the add-new path (context asked at setup)
 	if idx == 0 {
 		catalogLabels := make([]string, 0, len(config.ProviderCatalog)+1)
 		catalogLabels = append(catalogLabels, "+ Custom (manual)")
@@ -1193,6 +1194,31 @@ func (ap *app) pickProvider() {
 		ap.customProviders[name] = config.CustomProvider{Name: name, Kind: kind, BaseURL: base, APIKey: key}
 		_ = config.SaveProviders(ap.customProviders)
 
+		// Ask for the context window (drives auto-compaction at 85%).
+		// Accepts 128K / 1M / 128000; Enter = 65K default; Esc skips
+		// (no per-provider entry, falls back to global defaults).
+		ctxTitle := name
+		for {
+			v, ok := components.TcellField(ap.sv.Screen, ctxTitle, "Context window (Enter = 65K): ", "128K / 1M / 128000")
+			if !ok {
+				break
+			}
+			v = strings.TrimSpace(v)
+			if v == "" {
+				contextTokens = config.DefaultContextTokens
+				break
+			}
+			if n, perr := config.ParseContextSize(v); perr == nil {
+				contextTokens = n
+				break
+			} else {
+				ctxTitle = name + " — invalid size, try again"
+			}
+		}
+		if contextTokens > 0 {
+			_ = config.SetProviderContext(name, contextTokens)
+		}
+
 		fetched, ferr := config.FetchOpenAIModels(ap.ctx, config.ExpandEnvVars(base), config.ExpandEnvVars(key))
 		if ferr != nil || len(fetched) == 0 {
 			raw, ok := components.TcellField(ap.sv.Screen, name, "Models (comma-separated): ", "")
@@ -1241,6 +1267,9 @@ func (ap *app) pickProvider() {
 	ap.activeProvName = chosenProv
 	_ = config.SaveState(config.State{Provider: chosenProv, Model: defaultModel})
 	ap.appendTranscript(fmt.Sprintf("%sprovider -> %s%s\n", dim, chosenProv, reset))
+	if contextTokens > 0 {
+		ap.appendTranscript(fmt.Sprintf("%scontext -> %d tokens (auto-compaction at 85%%)%s\n", dim, contextTokens, reset))
+	}
 	if len(models) > 0 {
 		mIdx := components.TcellPickOne(ap.sv.Screen, "Select model for "+chosenProv, models)
 		if mIdx >= 0 {

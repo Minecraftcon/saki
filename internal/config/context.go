@@ -2,12 +2,16 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
-// DefaultContextTokens is assumed when no context configuration matches.
-const DefaultContextTokens = 128000
+// DefaultContextTokens is assumed when no context configuration matches,
+// and is the pre-filled default offered when a provider is set up.
+const DefaultContextTokens = 65000
 
 // DefaultTriggerRatio is the context fill fraction at which
 // auto-compaction triggers when nothing more specific is configured.
@@ -70,6 +74,54 @@ func SaveContextConfig(cfg ContextConfig) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "context.json"), append(b, '\n'), 0o644)
+}
+
+// ParseContextSize parses a human context-window size: a plain integer
+// ("128000"), a suffixed value ("64K", "128k", "1M", "1.5M"), optionally
+// with commas/spaces or a trailing "tokens" ("128K tokens"). K/M/G are
+// decimal (×1e3/×1e6/×1e9), so "128K" = 128000 and "65K" = 65000.
+func ParseContextSize(s string) (int, error) {
+	orig := s
+	s = strings.TrimSpace(strings.ToLower(s))
+	s = strings.TrimSpace(strings.TrimSuffix(s, "tokens"))
+	s = strings.TrimSpace(strings.TrimSuffix(s, "token"))
+	s = strings.ReplaceAll(s, ",", "")
+	s = strings.ReplaceAll(s, " ", "")
+	if s == "" {
+		return 0, fmt.Errorf("empty context size")
+	}
+	mult := 1.0
+	switch {
+	case strings.HasSuffix(s, "k"):
+		mult, s = 1e3, strings.TrimSuffix(s, "k")
+	case strings.HasSuffix(s, "m"):
+		mult, s = 1e6, strings.TrimSuffix(s, "m")
+	case strings.HasSuffix(s, "g"):
+		mult, s = 1e9, strings.TrimSuffix(s, "g")
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("invalid context size %q (try e.g. 128K, 1M, or 128000)", orig)
+	}
+	n := int(v*mult + 0.5)
+	if n <= 0 {
+		return 0, fmt.Errorf("invalid context size %q (try e.g. 128K, 1M, or 128000)", orig)
+	}
+	return n, nil
+}
+
+// SetProviderContext persists a per-provider context-window size in
+// context.json (the value asked for during provider setup).
+func SetProviderContext(provider string, tokens int) error {
+	if tokens <= 0 {
+		return fmt.Errorf("context tokens must be positive")
+	}
+	cfg, _ := LoadContextConfig()
+	if cfg.Providers == nil {
+		cfg.Providers = map[string]int{}
+	}
+	cfg.Providers[provider] = tokens
+	return SaveContextConfig(cfg)
 }
 
 // Resolve returns the effective (contextTokens, triggerRatio) for a

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"saki/internal/config"
 	"saki/internal/llm"
 	"saki/internal/target"
 )
@@ -215,7 +216,7 @@ func TestContextUsage(t *testing.T) {
 	a, sess := newCompactionTestAgent(t, fake)
 	appendMsgs(sess, strings.Repeat("u", 4000))
 	used, limit, ratio := a.ContextUsage(sess)
-	if limit != 128000 || used == 0 || ratio <= 0 || ratio >= 0.85 {
-		t.Errorf("usage = %d/%d (%.3f), want small ratio of 128000", used, limit, ratio)
+	if limit != config.DefaultContextTokens || used == 0 || ratio <= 0 || ratio >= 0.85 {
+		t.Errorf("usage = %d/%d (%.3f), want small ratio of built-in default %d", used, limit, ratio, config.DefaultContextTokens)
 	}
 }

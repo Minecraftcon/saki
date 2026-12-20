@@ -82,7 +82,7 @@ API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 - `~/.config/saki/workspace_rules.json` — Persisted human-in-the-loop decisions for writes outside the workspace (per-directory `allow`/`deny` rules with granting workspace, source, timestamps, and hit counts; prompted in the TUI via quick-menu, or on stdin in `saki run`; migrates the former `outside_writes.json` on first save)
 - `~/.config/saki/sysprompt.json` — Structured system prompt (`base` replaces the built-in prompt, `extra` is appended)
 - `~/.config/saki/state.json` — Last active provider & model
-- `~/.config/saki/context.json` — Context windows + auto-compaction trigger per provider/model (`{"models":{"<model-id>":{"context":131072,"trigger":0.85}}}` — model entries ignore provider; full transcript stays in the session dir, compacted view goes to `active_transcript.md`)
+- `~/.config/saki/context.json` — Context windows + auto-compaction trigger per provider/model (`{"models":{"<model-id>":{"context":131072,"trigger":0.85}}}` — model entries ignore provider; asked per provider at `/provider` setup with `128K`/`1M`/explicit-number parsing, 65K default; full transcript stays in the session dir, compacted view goes to `active_transcript.md`)
 - `~/.config/saki/themes/*.json` — Custom theme palettes
 - `~/.config/saki/modules/` — External executable modules (`--manifest`)
 - `~/.saki/sessions/<YYYY-MM-DD>/chat-<HHMMSS>-<name>/` — Session history, `state.json`, `scratch/` (`$SCRATCH`), and `diffs/`
