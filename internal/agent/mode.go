@@ -16,7 +16,7 @@ const (
 )
 
 func isReadOnlyTool(name string) bool {
-	return name == "read_file" || name == "list_dir"
+	return name == "read_file" || name == "list_dir" || name == "grep_search" || name == "run_command" || name == "manage_task"
 }
 
 func buildTools(mode Mode, regTools []llm.ToolDef, needsSessionName bool) []llm.ToolDef {
@@ -29,11 +29,23 @@ func buildTools(mode Mode, regTools []llm.ToolDef, needsSessionName bool) []llm.
 		}
 		tools = append(tools, llm.ToolDef{
 			Name:        "enter_edit_mode",
-			Description: "Switch from read-only inspect mode to edit mode to unlock file writes, edits, shell commands, and external tools. Provide a short goal for the edit.",
+			Description: "Switch from inspect mode to edit mode to unlock file writes and edits (write_file, multi_replace_in_file) and external tools. Provide a short goal for the edit.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"goal":{"type":"string"}},"required":["goal"]}`),
 		})
 	} else {
-		tools = append(tools, regTools...)
+		hasRunCmd := false
+		for _, t := range regTools {
+			if t.Name == "run_command" {
+				hasRunCmd = true
+				break
+			}
+		}
+		for _, t := range regTools {
+			if hasRunCmd && t.Name == "list_dir" {
+				continue
+			}
+			tools = append(tools, t)
+		}
 	}
 
 	tools = append(tools, llm.ToolDef{

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"saki/internal/llm"
@@ -42,12 +43,13 @@ type Session struct {
 
 // Agent orchestrates LLM calls and target tool execution.
 type Agent struct {
-	provider     llm.Provider
-	registry     *target.Registry
-	model        string
-	maxTurns     int
-	systemPrompt string
-	store        *SessionStore
+	provider        llm.Provider
+	registry        *target.Registry
+	model           string
+	maxTurns        int
+	reasoningEffort string
+	systemPrompt    string
+	store           *SessionStore
 
 	mu       sync.RWMutex
 	sessions map[string]*Session
@@ -94,6 +96,20 @@ func (a *Agent) SetMaxTurns(n int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.maxTurns = n
+}
+
+// SetReasoningEffort sets the reasoning effort sent on LLM requests ("" = provider default).
+func (a *Agent) SetReasoningEffort(effort string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reasoningEffort = effort
+}
+
+// ReasoningEffort returns the current reasoning effort setting.
+func (a *Agent) ReasoningEffort() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.reasoningEffort
 }
 
 // Store returns the attached persistent SessionStore, if any.
@@ -188,29 +204,72 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 	prov := a.provider
 	model := a.model
 	store := a.store
+	reasoningEffort := a.reasoningEffort
 	a.mu.RUnlock()
 
 	sess.Provider = prov.Name()
 	sess.Model = model
 	if store != nil {
 		sess.TargetDir = store.targetDir
-		if _, err := store.ensureDir(sess); err == nil && sess.ScratchDir != "" {
-			ctx = target.WithScratchDir(ctx, sess.ScratchDir)
+		if _, err := store.ensureDir(sess); err == nil {
+			if sess.ScratchDir != "" {
+				ctx = target.WithScratchDir(ctx, sess.ScratchDir)
+			}
+			if sess.Dir != "" {
+				ctx = target.WithTaskDir(ctx, sess.Dir+"/tasks")
+			}
 		}
 		_ = store.Save(sess)
+	}
+
+	// Hook background task completions to inject a <system type="notification">
+	// message into the session and emit a task_done event for TUI/SSE listeners.
+	for _, tgt := range a.registry.Targets() {
+		if lt, ok := tgt.(*target.LocalTarget); ok && lt.Tasks() != nil {
+			lt.Tasks().SetOnDone(func(info target.TaskInfo) {
+				xml := info.NotificationXML()
+				go func() {
+					sess.mu.Lock()
+					sess.Messages = append(sess.Messages, llm.Message{
+						Role:    llm.RoleUser,
+						Content: xml,
+					})
+					sess.UpdatedAt = time.Now()
+					if store != nil {
+						_ = store.Save(sess)
+					}
+					sess.mu.Unlock()
+				}()
+				if onEvent != nil {
+					onEvent(Event{
+						Type:       "task_done",
+						ToolName:   info.TaskID,
+						Content:    xml,
+						ToolResult: info.Status,
+					})
+				}
+			})
+		}
 	}
 
 	for turn := 0; a.maxTurns <= 0 || turn < a.maxTurns; turn++ {
 		var resp llm.ChatResponse
 		var err error
 		req := llm.ChatRequest{
-			Model:    model,
-			Messages: sess.Messages,
-			Tools:    buildTools(mode, allTools, sess.Name == ""),
+			Model:           model,
+			Messages:        sess.Messages,
+			Tools:           buildTools(mode, allTools, sess.Name == ""),
+			ReasoningEffort: reasoningEffort,
 		}
 		backoffs := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
 		for attempt := 0; attempt <= len(backoffs); attempt++ {
-			if sp, ok := prov.(llm.StreamingProvider); ok && onEvent != nil {
+			if rsp, ok := prov.(llm.ReasoningStreamProvider); ok && onEvent != nil {
+				resp, err = rsp.ChatStreamReasoning(ctx, req, func(delta string) {
+					onEvent(Event{Type: "assistant_delta", Content: delta})
+				}, func(delta string) {
+					onEvent(Event{Type: "reasoning_delta", Content: delta})
+				})
+			} else if sp, ok := prov.(llm.StreamingProvider); ok && onEvent != nil {
 				resp, err = sp.ChatStream(ctx, req, func(delta string) {
 					onEvent(Event{Type: "assistant_delta", Content: delta})
 				})
@@ -250,6 +309,9 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 		}
 		sess.Messages = append(sess.Messages, msg)
 
+		if msg.Reasoning != "" && onEvent != nil {
+			onEvent(Event{Type: "reasoning", Content: msg.Reasoning})
+		}
 		if msg.Content != "" {
 			finalContent = msg.Content
 			if onEvent != nil {
@@ -350,7 +412,18 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 				result = fmt.Sprintf("error: %s is locked in inspect mode; call enter_edit_mode(goal) first", tc.Name)
 			} else {
 				var execErr error
-				result, execErr = a.registry.Execute(ctx, tc.Name, tc.Arguments)
+				execCtx := ctx
+				var cmdFinished atomic.Bool
+				if onEvent != nil && tc.Name == "run_command" {
+					toolName := tc.Name
+					execCtx = target.WithCommandOutput(ctx, func(chunk string) {
+						if !cmdFinished.Load() {
+							onEvent(Event{Type: "tool_output", ToolName: toolName, Content: chunk})
+						}
+					})
+				}
+				result, execErr = a.registry.Execute(execCtx, tc.Name, tc.Arguments)
+				cmdFinished.Store(true)
 				if execErr != nil {
 					result = "error: " + execErr.Error()
 				}

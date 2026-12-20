@@ -27,6 +27,7 @@ func RenderMarkdown(md string) string {
 
 // RenderMarkdownWidth renders markdown wrapped to width (0 = no hard wrap).
 func RenderMarkdownWidth(md string, width int) string {
+	md = RenderLaTeX(md)
 	if width < 0 {
 		width = 0
 	}

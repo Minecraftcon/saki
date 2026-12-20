@@ -20,6 +20,7 @@ const (
 type Message struct {
 	Role       Role       `json:"role"`
 	Content    string     `json:"content,omitempty"`
+	Reasoning  string     `json:"reasoning,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Name       string     `json:"name,omitempty"`
@@ -49,9 +50,10 @@ type StreamEvent struct {
 
 // ChatRequest is the input to Provider.Chat.
 type ChatRequest struct {
-	Model    string    `json:"model"`
-	Messages []Message `json:"messages"`
-	Tools    []ToolDef `json:"tools,omitempty"`
+	Model           string    `json:"model"`
+	Messages        []Message `json:"messages"`
+	Tools           []ToolDef `json:"tools,omitempty"`
+	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
 }
 
 // ChatResponse is the output of Provider.Chat.
@@ -68,6 +70,12 @@ type Provider interface {
 // StreamingProvider is an optional interface for providers that support text delta streaming.
 type StreamingProvider interface {
 	ChatStream(ctx context.Context, req ChatRequest, onDelta func(string)) (ChatResponse, error)
+}
+
+// ReasoningStreamProvider is an optional interface for providers that stream
+// reasoning/thinking deltas separately from assistant content deltas.
+type ReasoningStreamProvider interface {
+	ChatStreamReasoning(ctx context.Context, req ChatRequest, onDelta func(string), onReasoning func(string)) (ChatResponse, error)
 }
 
 // ProviderFactory constructs a Provider given an API key and optional base URL.

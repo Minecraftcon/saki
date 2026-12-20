@@ -1,0 +1,2 @@
+Test file written by write_file tool
+Countdown test completed successfully

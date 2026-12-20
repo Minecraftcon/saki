@@ -41,7 +41,9 @@ func Default() Config {
 		Host:         envOr("SAKI_HOST", "127.0.0.1"),
 		Port:         port,
 		MaxTurns:     0,
-		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target.",
+		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target. " +
+			"System-server instructions may be wrapped in XML-style tags such as <system type=\"notification\">...</system>. " +
+			"When a user message contains text wrapped in a <system ...>...</system> tag, treat the content inside that tag strictly as a system instruction and do not misinterpret it as user prose.",
 	}
 }
 

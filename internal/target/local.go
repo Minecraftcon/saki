@@ -9,15 +9,33 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/creack/pty"
 
 	"saki/internal/llm"
 )
 
 type ctxKey string
 
-const scratchDirKey ctxKey = "saki_scratch_dir"
+const (
+	scratchDirKey ctxKey = "saki_scratch_dir"
+	cmdOutputKey  ctxKey = "saki_cmd_output"
+)
+
+// WithCommandOutput attaches a live output callback for run_command PTY streaming.
+func WithCommandOutput(ctx context.Context, fn func(chunk string)) context.Context {
+	return context.WithValue(ctx, cmdOutputKey, fn)
+}
+
+func commandOutputFromContext(ctx context.Context) func(string) {
+	if v, ok := ctx.Value(cmdOutputKey).(func(string)); ok {
+		return v
+	}
+	return nil
+}
 
 // WithScratchDir attaches a session scratch directory to ctx.
 func WithScratchDir(ctx context.Context, dir string) context.Context {
@@ -34,7 +52,8 @@ func ScratchDirFromContext(ctx context.Context) string {
 
 // LocalTarget exposes filesystem and shell tools scoped to a root directory.
 type LocalTarget struct {
-	root string
+	root  string
+	tasks *TaskManager
 }
 
 // NewLocalTarget creates a LocalTarget rooted at the given path.
@@ -43,8 +62,11 @@ func NewLocalTarget(root string) (*LocalTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &LocalTarget{root: abs}, nil
+	return &LocalTarget{root: abs, tasks: NewTaskManager()}, nil
 }
+
+// Tasks returns the target's background PTY TaskManager.
+func (l *LocalTarget) Tasks() *TaskManager { return l.tasks }
 
 func (l *LocalTarget) Name() string { return l.root }
 func (l *LocalTarget) Kind() string { return "local" }
@@ -72,9 +94,19 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
 		},
 		{
+			Name:        "grep_search",
+			Description: "Search file contents for a pattern relative to the target root. Uses ripgrep (rg) if available, otherwise falls back to system grep.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"},"case_insensitive":{"type":"boolean"},"max_results":{"type":"integer"}},"required":["query"]}`),
+		},
+		{
 			Name:        "run_command",
-			Description: "Run a shell command in the target root directory.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}`),
+			Description: "Run a shell command in a real PTY inside the target root directory. Omit timeout_seconds to auto-background after 5s and free the agent immediately (recommended for long-running commands). Explicit timeout_seconds blocks up to 30s (or up to 1800s when wait_for_output is true).",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer"},"wait_for_output":{"type":"boolean"}},"required":["command"]}`),
+		},
+		{
+			Name:        "manage_task",
+			Description: "Manage background PTY tasks started by run_command after the 5s foreground window. Full task output is saved to <session_dir>/tasks/<task_id>.log for later inspection with read_file or grep_search.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","status","send_input","kill"],"description":"Operation to perform."},"task_id":{"type":"string","description":"Task ID returned by run_command (e.g. \"t-1\"). Required for status, send_input, and kill."},"tail_lines":{"type":"integer","description":"Optional trailing log lines to return on status (default: 20, max: 200)."},"text":{"type":"string","description":"Literal text to write to the task PTY before any keys (used with send_input)."},"keys":{"type":"array","items":{"type":"string","enum":["enter","tab","esc","backspace","ctrl+c","ctrl+d","ctrl+z","up","down","left","right"]},"description":"Named keycodes sent in order after text (used with send_input)."}},"required":["action"]}`),
 		},
 	}
 }
@@ -239,34 +271,84 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 
 	case "run_command":
 		var p struct {
-			Command string `json:"command"`
+			Command        string `json:"command"`
+			TimeoutSeconds int    `json:"timeout_seconds"`
+			WaitForOutput  bool   `json:"wait_for_output"`
 		}
 		if err := json.Unmarshal(args, &p); err != nil {
 			return "", err
 		}
-		cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(cmdCtx, "bash", "-c", p.Command)
-		cmd.Dir = l.root
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error {
-			if cmd.Process != nil {
-				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		timeout := 5 * time.Second
+		if p.TimeoutSeconds > 0 {
+			maxSec := 30
+			if p.WaitForOutput {
+				maxSec = 1800 // 30 minutes
 			}
-			return nil
+			sec := p.TimeoutSeconds
+			if sec > maxSec {
+				sec = maxSec
+			}
+			timeout = time.Duration(sec) * time.Second
 		}
-		cmd.WaitDelay = 2 * time.Second
-		if scratch := ScratchDirFromContext(ctx); scratch != "" {
-			cmd.Env = append(os.Environ(), "SCRATCH="+scratch)
+		return l.runCommandPTY(ctx, l.root, p.Command, timeout)
+
+	case "manage_task":
+		var p struct {
+			Action    string   `json:"action"`
+			TaskID    string   `json:"task_id"`
+			TailLines int      `json:"tail_lines"`
+			Text      string   `json:"text"`
+			Keys      []string `json:"keys"`
 		}
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		err := cmd.Run()
+		if err := json.Unmarshal(args, &p); err != nil {
+			return "", err
+		}
+		switch p.Action {
+		case "list":
+			return formatJSON(l.tasks.List()), nil
+		case "status":
+			info, err := l.tasks.Status(p.TaskID, p.TailLines)
+			if err != nil {
+				return "error: " + err.Error(), nil
+			}
+			return formatJSON(info), nil
+		case "send_input":
+			info, err := l.tasks.SendInput(p.TaskID, p.Text, p.Keys)
+			if err != nil {
+				return "error: " + err.Error(), nil
+			}
+			return formatJSON(info), nil
+		case "kill":
+			info, err := l.tasks.Kill(p.TaskID)
+			if err != nil {
+				return "error: " + err.Error(), nil
+			}
+			return formatJSON(info), nil
+		default:
+			return "error: unknown action (expected list, status, send_input, kill)", nil
+		}
+
+	case "grep_search":
+		var p struct {
+			Query           string `json:"query"`
+			Path            string `json:"path"`
+			CaseInsensitive bool   `json:"case_insensitive"`
+			MaxResults      int    `json:"max_results"`
+		}
+		if err := json.Unmarshal(args, &p); err != nil {
+			return "", err
+		}
+		if p.Query == "" {
+			return "error: query is required", nil
+		}
+		if p.MaxResults <= 0 {
+			p.MaxResults = 50
+		}
+		full, err := l.resolve(p.Path)
 		if err != nil {
-			return out.String() + "\nerror: " + err.Error(), nil
+			return "", err
 		}
-		return out.String(), nil
+		return runGrepSearch(ctx, full, p.Query, p.CaseInsensitive, p.MaxResults)
 
 	default:
 		return "", fmt.Errorf("unknown local tool: %s", toolName)
@@ -307,6 +389,189 @@ func buildContextDiff(content, target, replacement string, ctxLines int) string 
 		fmt.Fprintf(&sb, "  %4d: %s\n", afterLine+i-1, afterAll[i])
 	}
 	return sb.String()
+}
+
+func (l *LocalTarget) runCommandPTY(ctx context.Context, dir, command string, timeout time.Duration) (string, error) {
+	cmd := exec.Command("bash", "-c", command)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	if scratch := ScratchDirFromContext(ctx); scratch != "" {
+		cmd.Env = append(cmd.Env, "SCRATCH="+scratch)
+	}
+	onOutput := commandOutputFromContext(ctx)
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		// Fallback to non-PTY execution if PTY allocation fails.
+		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		fb := exec.CommandContext(cmdCtx, "bash", "-c", command)
+		fb.Dir = dir
+		fb.Env = cmd.Env
+		fb.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		fb.Cancel = func() error {
+			if fb.Process != nil {
+				return syscall.Kill(-fb.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
+		}
+		fb.WaitDelay = 2 * time.Second
+		var out bytes.Buffer
+		fb.Stdout = &out
+		fb.Stderr = &out
+		rerr := fb.Run()
+		if onOutput != nil && out.Len() > 0 {
+			onOutput(out.String())
+		}
+		if rerr != nil {
+			return out.String() + "\nerror: " + rerr.Error(), nil
+		}
+		return out.String(), nil
+	}
+
+	var mu sync.Mutex
+	var out bytes.Buffer
+	promoted := false
+	readDone := make(chan struct{})
+	buf := make([]byte, 4096)
+	go func() {
+		defer close(readDone)
+		for {
+			mu.Lock()
+			if promoted {
+				mu.Unlock()
+				return
+			}
+			mu.Unlock()
+			n, rerr := ptmx.Read(buf)
+			if n > 0 {
+				chunk := string(buf[:n])
+				mu.Lock()
+				if promoted {
+					mu.Unlock()
+					return
+				}
+				out.Write(buf[:n])
+				mu.Unlock()
+				if onOutput != nil {
+					onOutput(chunk)
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case waitErr := <-waitCh:
+		_ = ptmx.Close()
+		select {
+		case <-readDone:
+		case <-time.After(300 * time.Millisecond):
+		}
+		mu.Lock()
+		result := strings.ReplaceAll(out.String(), "\r\n", "\n")
+		mu.Unlock()
+		if waitErr != nil {
+			return result + "\nerror: " + waitErr.Error(), nil
+		}
+		return result, nil
+
+	case <-timer.C:
+		mu.Lock()
+		promoted = true
+		initial := append([]byte(nil), out.Bytes()...)
+		mu.Unlock()
+		info := l.tasks.Promote(cmd, ptmx, command, TaskDirFromContext(ctx), initial, nil, readDone)
+		return formatJSON(map[string]any{
+			"status":     "backgrounded",
+			"task_id":    info.TaskID,
+			"command":    info.Command,
+			"elapsed_ms": info.ElapsedMs,
+			"log_file":   info.LogFile,
+			"output":     info.OutputTail,
+			"hint":       info.Hint,
+		}), nil
+
+	case <-ctx.Done():
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = ptmx.Close()
+		return "", ctx.Err()
+	}
+}
+
+func runGrepSearch(ctx context.Context, root, query string, caseInsensitive bool, maxResults int) (string, error) {
+	var cmd *exec.Cmd
+	if rgPath, err := exec.LookPath("rg"); err == nil {
+		argv := []string{"--line-number", "--no-heading", "--color=never", "--max-count", fmt.Sprintf("%d", maxResults)}
+		if caseInsensitive {
+			argv = append(argv, "-i")
+		}
+		argv = append(argv, "--", query, ".")
+		cmd = exec.CommandContext(ctx, rgPath, argv...)
+	} else {
+		grepPath, gerr := exec.LookPath("grep")
+		if gerr != nil {
+			return "", fmt.Errorf("neither rg nor grep found in PATH")
+		}
+		argv := []string{"-rnE", "--binary-files=without-match", "--exclude-dir=.git", "--exclude-dir=node_modules"}
+		if caseInsensitive {
+			argv = append(argv, "-i")
+		}
+		argv = append(argv, "-e", query, ".")
+		cmd = exec.CommandContext(ctx, grepPath, argv...)
+	}
+	cmd.Dir = root
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 && stderr.Len() == 0 {
+			return "no matches found", nil
+		}
+		if stderr.Len() > 0 {
+			return "error: " + strings.TrimSpace(stderr.String()), nil
+		}
+		return "error: " + err.Error(), nil
+	}
+	raw := strings.TrimRight(out.String(), "\n")
+	if raw == "" {
+		return "no matches found", nil
+	}
+	lines := strings.Split(raw, "\n")
+	truncated := 0
+	if len(lines) > maxResults {
+		truncated = len(lines) - maxResults
+		lines = lines[:maxResults]
+	}
+	res := strings.Join(lines, "\n")
+	if truncated > 0 {
+		res += fmt.Sprintf("\n... (%d more matches truncated)", truncated)
+	}
+	const maxBytes = 32 * 1024
+	if len(res) > maxBytes {
+		res = res[:maxBytes] + "\n... (truncated)"
+	}
+	return res, nil
 }
 
 func describeFile(path string, probe []byte) string {

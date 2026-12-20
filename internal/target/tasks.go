@@ -1,0 +1,339 @@
+package target
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type taskDirCtxKey struct{}
+
+// WithTaskDir attaches a session task log directory to ctx.
+func WithTaskDir(ctx context.Context, dir string) context.Context {
+	return context.WithValue(ctx, taskDirCtxKey{}, dir)
+}
+
+// TaskDirFromContext returns the session task log directory from ctx, if any.
+func TaskDirFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(taskDirCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// KeycodeMap maps named keycodes to raw terminal byte sequences.
+var KeycodeMap = map[string]string{
+	"enter":     "\r",
+	"tab":       "\t",
+	"esc":       "\x1b",
+	"backspace": "\x7f",
+	"ctrl+c":    "\x03",
+	"ctrl+d":    "\x04",
+	"ctrl+z":    "\x1a",
+	"up":        "\x1b[A",
+	"down":      "\x1b[B",
+	"right":     "\x1b[C",
+	"left":      "\x1b[D",
+}
+
+// TaskInfo is the JSON-serializable snapshot of a background PTY task.
+type TaskInfo struct {
+	TaskID     string `json:"task_id"`
+	Command    string `json:"command"`
+	Status     string `json:"status"` // "running", "completed", "failed", "killed"
+	ExitCode   int    `json:"exit_code,omitempty"`
+	ElapsedMs  int64  `json:"elapsed_ms"`
+	LogFile    string `json:"log_file"`
+	OutputTail string `json:"output_tail,omitempty"`
+	Hint       string `json:"hint,omitempty"`
+}
+
+// NotificationXML formats a task completion notification in the <system type="notification"> tag format.
+func (ti TaskInfo) NotificationXML() string {
+	return fmt.Sprintf(
+		"<system type=\"notification\" task_id=\"%s\" status=\"%s\" exit_code=\"%d\" log_file=\"%s\">\nCommand `%s` finished in %.1fs (exit %d).\nFull log saved to: %s\nLast output:\n%s\n</system>",
+		ti.TaskID, ti.Status, ti.ExitCode, ti.LogFile,
+		ti.Command, float64(ti.ElapsedMs)/1000.0, ti.ExitCode,
+		ti.LogFile, ti.OutputTail,
+	)
+}
+
+type bgTask struct {
+	id        string
+	command   string
+	cmd       *exec.Cmd
+	ptmx      *os.File
+	logFile   *os.File
+	logPath   string
+	startedAt time.Time
+
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	status   string
+	exitCode int
+	endedAt  time.Time
+}
+
+// TaskManager tracks background PTY tasks for a LocalTarget.
+type TaskManager struct {
+	mu     sync.Mutex
+	nextID int
+	tasks  map[string]*bgTask
+	onDone func(TaskInfo)
+}
+
+// NewTaskManager creates a new TaskManager.
+func NewTaskManager() *TaskManager {
+	return &TaskManager{
+		tasks: make(map[string]*bgTask),
+	}
+}
+
+// SetOnDone registers an optional callback invoked when any background task finishes.
+func (m *TaskManager) SetOnDone(fn func(TaskInfo)) {
+	m.mu.Lock()
+	m.onDone = fn
+	m.mu.Unlock()
+}
+
+// Promote hands an already-started PTY command to the TaskManager, continuing
+// to read into a log file under logDir until the process exits or is killed.
+func (m *TaskManager) Promote(cmd *exec.Cmd, ptmx *os.File, command, logDir string, initialOut []byte, onOutput func(string), readDone <-chan struct{}) TaskInfo {
+	m.mu.Lock()
+	m.nextID++
+	id := fmt.Sprintf("t-%d", m.nextID)
+	m.mu.Unlock()
+
+	if logDir == "" {
+		logDir = filepath.Join(os.TempDir(), "saki-tasks")
+	}
+	_ = os.MkdirAll(logDir, 0o755)
+	logPath := filepath.Join(logDir, id+".log")
+	lf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if lf != nil && len(initialOut) > 0 {
+		_, _ = lf.Write(initialOut)
+	}
+
+	t := &bgTask{
+		id:        id,
+		command:   command,
+		cmd:       cmd,
+		ptmx:      ptmx,
+		logFile:   lf,
+		logPath:   logPath,
+		startedAt: time.Now().Add(-5 * time.Second),
+		status:    "running",
+	}
+	t.buf.Write(initialOut)
+
+	m.mu.Lock()
+	m.tasks[id] = t
+	m.mu.Unlock()
+
+	// Continue draining the PTY until exit.
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := ptmx.Read(buf)
+			if n > 0 {
+				chunk := buf[:n]
+				t.mu.Lock()
+				t.buf.Write(chunk)
+				if t.logFile != nil {
+					_, _ = t.logFile.Write(chunk)
+				}
+				t.mu.Unlock()
+				if onOutput != nil {
+					onOutput(string(chunk))
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		if readDone != nil {
+			select {
+			case <-readDone:
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+
+	go func() {
+		waitErr := cmd.Wait()
+		_ = ptmx.Close()
+		t.mu.Lock()
+		if t.logFile != nil {
+			_ = t.logFile.Close()
+			t.logFile = nil
+		}
+		t.endedAt = time.Now()
+		if t.status == "running" {
+			if waitErr != nil {
+				t.status = "failed"
+				if ee, ok := waitErr.(*exec.ExitError); ok {
+					t.exitCode = ee.ExitCode()
+				} else {
+					t.exitCode = -1
+				}
+			} else {
+				t.status = "completed"
+				t.exitCode = 0
+			}
+		}
+		info := m.snapshotLocked(t, 20)
+		cb := m.onDone
+		t.mu.Unlock()
+		if cb != nil {
+			cb(info)
+		}
+	}()
+
+	t.mu.Lock()
+	info := m.snapshotLocked(t, 20)
+	t.mu.Unlock()
+	info.Hint = fmt.Sprintf(
+		"Still running in background. Full output is streaming to log_file. Use manage_task(action=\"send_input\", task_id=\"%s\", text=\"...\", keys=[\"enter\"]) if it expects input, or wait for the <system type=\"notification\"> when it finishes.",
+		id,
+	)
+	return info
+}
+
+// List returns snapshots of all tasks ordered by ID.
+func (m *TaskManager) List() []TaskInfo {
+	m.mu.Lock()
+	list := make([]*bgTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		list = append(list, t)
+	}
+	m.mu.Unlock()
+
+	out := make([]TaskInfo, 0, len(list))
+	for _, t := range list {
+		t.mu.Lock()
+		out = append(out, m.snapshotLocked(t, 5))
+		t.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TaskID < out[j].TaskID })
+	return out
+}
+
+// Status returns a snapshot of a single task with tailLines of output.
+func (m *TaskManager) Status(taskID string, tailLines int) (TaskInfo, error) {
+	if tailLines <= 0 {
+		tailLines = 20
+	}
+	if tailLines > 200 {
+		tailLines = 200
+	}
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	m.mu.Unlock()
+	if !ok {
+		return TaskInfo{}, fmt.Errorf("unknown task_id: %s", taskID)
+	}
+	t.mu.Lock()
+	info := m.snapshotLocked(t, tailLines)
+	t.mu.Unlock()
+	if info.Status == "running" {
+		info.Hint = "Still running. Wait for the finish notification instead of polling in a loop; inspect log_file with read_file/grep_search if you need full output."
+	}
+	return info, nil
+}
+
+// SendInput writes text followed by named keycodes to the task's PTY.
+func (m *TaskManager) SendInput(taskID, text string, keys []string) (TaskInfo, error) {
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	m.mu.Unlock()
+	if !ok {
+		return TaskInfo{}, fmt.Errorf("unknown task_id: %s", taskID)
+	}
+	t.mu.Lock()
+	if t.status != "running" {
+		info := m.snapshotLocked(t, 20)
+		t.mu.Unlock()
+		return info, fmt.Errorf("task %s is not running (status=%s)", taskID, info.Status)
+	}
+	ptmx := t.ptmx
+	t.mu.Unlock()
+
+	var payload strings.Builder
+	payload.WriteString(text)
+	for _, k := range keys {
+		seq, ok := KeycodeMap[strings.ToLower(k)]
+		if !ok {
+			return TaskInfo{}, fmt.Errorf("unknown keycode: %s", k)
+		}
+		payload.WriteString(seq)
+	}
+	if _, err := ptmx.Write([]byte(payload.String())); err != nil {
+		return TaskInfo{}, err
+	}
+	time.Sleep(300 * time.Millisecond)
+	return m.Status(taskID, 20)
+}
+
+// Kill terminates a running task's process group.
+func (m *TaskManager) Kill(taskID string) (TaskInfo, error) {
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	m.mu.Unlock()
+	if !ok {
+		return TaskInfo{}, fmt.Errorf("unknown task_id: %s", taskID)
+	}
+	t.mu.Lock()
+	if t.status == "running" {
+		t.status = "killed"
+		if t.cmd.Process != nil {
+			_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = t.ptmx.Close()
+	}
+	info := m.snapshotLocked(t, 20)
+	t.mu.Unlock()
+	return info, nil
+}
+
+func (m *TaskManager) snapshotLocked(t *bgTask, tailLines int) TaskInfo {
+	end := t.endedAt
+	if end.IsZero() {
+		end = time.Now()
+	}
+	raw := strings.ReplaceAll(t.buf.String(), "\r\n", "\n")
+	raw = strings.TrimRight(raw, "\n")
+	tail := ""
+	if raw != "" {
+		lines := strings.Split(raw, "\n")
+		if len(lines) > tailLines {
+			lines = lines[len(lines)-tailLines:]
+		}
+		tail = strings.Join(lines, "\n")
+	}
+	return TaskInfo{
+		TaskID:     t.id,
+		Command:    t.command,
+		Status:     t.status,
+		ExitCode:   t.exitCode,
+		ElapsedMs:  end.Sub(t.startedAt).Milliseconds(),
+		LogFile:    t.logPath,
+		OutputTail: tail,
+	}
+}
+
+func formatJSON(v any) string {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("error: %v", err)
+	}
+	return string(b)
+}

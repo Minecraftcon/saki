@@ -36,6 +36,10 @@ func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 		return fmt.Sprintf("  %s·%s %sEditing%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "list_dir":
 		return fmt.Sprintf("  %s·%s %sListing%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
+	case "grep_search":
+		return fmt.Sprintf("  %s·%s %sSearching%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
+	case "manage_task":
+		return fmt.Sprintf("  %s·%s %sTask%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "run_command":
 		return fmt.Sprintf("  %s·%s %sRunning%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "http_request":
@@ -148,13 +152,34 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		return sb.String()
 	case "list_dir":
 		return fmt.Sprintf("  %s·%s Listed %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
+	case "grep_search":
+		if strings.HasPrefix(result, "error: ") {
+			return fmt.Sprintf("  %s× Search failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
+		}
+		return fmt.Sprintf("  %s·%s Searched %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
+	case "manage_task":
+		if strings.HasPrefix(result, "error: ") {
+			return fmt.Sprintf("  %s× Task failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
+		}
+		return fmt.Sprintf("  %s·%s Task %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
 	case "run_command":
+		bgNote := ""
+		if strings.Contains(result, `"status": "backgrounded"`) {
+			var bg struct {
+				TaskID string `json:"task_id"`
+				Output string `json:"output"`
+			}
+			if json.Unmarshal([]byte(result), &bg) == nil && bg.TaskID != "" {
+				bgNote = fmt.Sprintf("  %s·%s Timeout for task %s%s%s was reached\n", t.Dim, Reset, t.Accent, bg.TaskID, Reset)
+				result = bg.Output
+			}
+		}
 		failed := strings.Contains(result, "\nerror: ") || strings.HasPrefix(result, "error: ")
 		if !expanded {
 			if failed {
-				return fmt.Sprintf("  %s× Failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
+				return fmt.Sprintf("  %s× Failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset) + bgNote
 			}
-			return fmt.Sprintf("  %s·%s Ran %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset)
+			return fmt.Sprintf("  %s·%s Ran %s%s%s\n", t.Dim, Reset, t.Dim, target, Reset) + bgNote
 		}
 		innerW := width - 6
 		if innerW < 24 {
@@ -181,7 +206,7 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 			for _, line := range lines {
 				line = strings.ReplaceAll(line, "\t", "    ")
 				line = strings.ReplaceAll(line, "\r", "")
-				clamped := clampANSI(line, innerW)
+				clamped := ClampANSI(line, innerW)
 				if strings.Contains(clamped, "\033[") {
 					sb.WriteString(fmt.Sprintf("  %s│%s %s%s\n", t.Dim, Reset, clamped, Reset))
 				} else {
@@ -190,7 +215,7 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 			}
 		}
 		sb.WriteString(fmt.Sprintf("  %s└%s\n", t.Dim, strings.Repeat("─", innerW+1)+Reset))
-		return sb.String()
+		return sb.String() + bgNote
 	case "http_request":
 		status := ""
 		if first, _, ok := strings.Cut(result, "\n"); ok && strings.HasPrefix(first, "HTTP ") {
@@ -245,9 +270,9 @@ func clampRunes(s string, max int) string {
 	return string(rs[:max-1]) + "…"
 }
 
-// clampANSI truncates s to at most max visible runes without counting or
+// ClampANSI truncates s to at most max visible runes without counting or
 // slicing inside ANSI CSI escape sequences (\033[...m).
-func clampANSI(s string, max int) string {
+func ClampANSI(s string, max int) string {
 	if max <= 0 {
 		return s
 	}
@@ -309,7 +334,7 @@ func extractTarget(name string, args json.RawMessage) string {
 	if err := json.Unmarshal(args, &m); err != nil {
 		return ""
 	}
-	for _, key := range []string{"path", "command", "url"} {
+	for _, key := range []string{"path", "query", "task_id", "action", "command", "url"} {
 		if v, ok := m[key].(string); ok && v != "" {
 			v = strings.Join(strings.Fields(v), " ")
 			if len(v) > 72 {

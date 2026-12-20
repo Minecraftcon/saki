@@ -13,9 +13,11 @@ import (
 	"syscall"
 
 	"saki/internal/agent"
+	"saki/internal/cli"
 	"saki/internal/config"
 	"saki/internal/llm"
 	"saki/internal/server"
+	"saki/internal/skills"
 	"saki/internal/target"
 	"saki/internal/tui"
 )
@@ -163,11 +165,20 @@ func main() {
 		}
 	}
 
-	ag := agent.New(prov, reg, cfg.Model, cfg.SystemPrompt, cfg.MaxTurns)
+	absTarget, _ := filepath.Abs(cfg.Target)
+	sysPrompt := cfg.SystemPrompt
+	if ctxExtra := skills.Load(absTarget).FormatPromptContext(); ctxExtra != "" {
+		sysPrompt += ctxExtra
+	}
+	ag := agent.New(prov, reg, cfg.Model, sysPrompt, cfg.MaxTurns)
+	if rcfg, rerr := config.LoadReasoningConfig(); rerr == nil {
+		if effort, _, enabled := rcfg.Resolve(cfg.Provider, cfg.Model); enabled && effort != "" {
+			ag.SetReasoningEffort(effort)
+		}
+	}
 
 	modelsCfg, _ := config.LoadModels()
 	var store *agent.SessionStore
-	absTarget, _ := filepath.Abs(cfg.Target)
 	if st, err := agent.NewSessionStore(absTarget); err == nil {
 		store = st
 		ag.SetStore(st)
@@ -218,13 +229,15 @@ func main() {
 	case "run":
 		prompt := strings.Join(fs.Args(), " ")
 		if prompt == "" {
-			log.Fatal("usage: saki run <prompt>")
+			log.Fatal("usage: saki run [--provider P] [--model M] [--target DIR] [-c [id]] <prompt>")
 		}
-		reply, err := ag.Run(ctx, "cli", prompt, nil)
-		if err != nil {
+		if _, err := cli.Run(ctx, cli.RunOptions{
+			Agent:     ag,
+			SessionID: continueID,
+			Prompt:    prompt,
+		}); err != nil {
 			log.Fatalf("run: %v", err)
 		}
-		fmt.Println(reply)
 	case "tui":
 		if err := tui.Run(ctx, tui.Options{
 			Agent:     ag,

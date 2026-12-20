@@ -31,6 +31,7 @@ type slashCommand struct {
 var commands = []slashCommand{
 	{name: "/models", desc: "switch active model"},
 	{name: "/provider", desc: "switch LLM provider"},
+	{name: "/reasoning", desc: "configure reasoning controls"},
 	{name: "/sessions", desc: "list and resume sessions"},
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
@@ -47,6 +48,20 @@ var playfulStatuses = []string{
 	"tracing paths", "synthesizing", "calibrating", "aligning tokens",
 	"brewing ideas", "scanning horizon", "mapping dependencies", "weighing options",
 	"crafting response", "polishing thoughts", "untangling threads", "focusing",
+}
+
+// runTips cycles through shortcut hints beneath the spinner while a run is active.
+// One tip is shown per ~7s (80ms tick -> ~88 ticks per tip).
+var runTips = []string{
+	"Ctrl+O: expand output",
+	"Esc ×2: cancel run",
+	"Ctrl+C ×2: exit saki",
+	"Alt+Enter: newline",
+	"Ctrl+L: refresh screen",
+	"Ctrl+E: open editor",
+	"PgUp/PgDn: scroll",
+	"/settings: configure",
+	"/providers: switch provider",
 }
 
 // Options configures the TUI.
@@ -72,10 +87,17 @@ type app struct {
 	activeProvName  string
 	sessionID       string
 
-	transcript strings.Builder
-	streamBuf  strings.Builder
-	streaming  bool
-	running    bool
+	transcript      strings.Builder
+	streamBuf       strings.Builder
+	streaming       bool
+	reasoningBuf    strings.Builder
+	reasoningActive bool
+	reasoningStart  time.Time
+	cmdLiveBuf      strings.Builder
+	cmdLiveCmd      string
+	cmdLiveActive   bool
+	cmdRunning      bool
+	running         bool
 	runCancel  context.CancelFunc
 	toolCount   int
 	lastArgs    []byte
@@ -97,8 +119,9 @@ type app struct {
 	ctrlCAt   time.Time
 	escHint   bool
 	escAt     time.Time
-	expanded  bool
-	pasting   bool
+	expanded    bool
+	pasting     bool
+	activeQuick components.QuickMenu
 }
 
 // Run starts the tcell v2 terminal UI with alternate screen buffer, mouse scrollback, and natural inline flow.
@@ -215,6 +238,10 @@ func Run(ctx context.Context, opts Options) error {
 			ap.escHint = false
 			ap.streaming = false
 			ap.streamBuf.Reset()
+			ap.reasoningActive = false
+			ap.reasoningBuf.Reset()
+			ap.cmdLiveActive = false
+			ap.cmdLiveBuf.Reset()
 			ap.statusMsg = ""
 			ap.activeGoal = ""
 			ap.toolCount = 0
@@ -260,6 +287,23 @@ func (ap *app) appendTranscript(s string) {
 
 func (ap *app) handleAgentEvent(ev agent.Event) {
 	switch ev.Type {
+	case "reasoning_delta":
+		if !ap.reasoningActive {
+			ap.reasoningActive = true
+			ap.reasoningStart = time.Now()
+		}
+		ap.reasoningBuf.WriteString(ev.Content)
+	case "reasoning":
+		if ap.reasoningActive {
+			secs := int(time.Since(ap.reasoningStart).Seconds())
+			if secs < 1 {
+				secs = 1
+			}
+			w, _ := ap.sv.Screen.Size()
+			ap.appendTranscript(ap.formatReasoningBlock(ev.Content, secs, ap.expanded, w, false))
+			ap.reasoningActive = false
+			ap.reasoningBuf.Reset()
+		}
 	case "assistant_delta":
 		ap.streaming = true
 		ap.streamBuf.WriteString(ev.Content)
@@ -271,7 +315,11 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		}
 	case "tool_batch":
 		ap.toolCount = ev.BatchSize
-		ap.statusMsg = fmt.Sprintf("Preparing toolcalls (%d)", ev.BatchSize)
+		if ev.BatchSize > 1 {
+			ap.statusMsg = fmt.Sprintf("Preparing toolcalls (%d)", ev.BatchSize)
+		} else {
+			ap.statusMsg = ""
+		}
 	case "tool_call":
 		if ev.ToolCall != nil {
 			ap.lastArgs = ev.ToolCall.Arguments
@@ -282,12 +330,41 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 				ap.pendingArgs[ev.ToolCall.ID] = ev.ToolCall.Arguments
 			}
 		}
+		if ap.toolCount <= 1 && (ev.ToolName == "write_file" || ev.ToolName == "multi_replace_in_file") {
+			ap.statusMsg = "Preparing toolcalls (1)"
+		}
+		if ev.ToolName == "run_command" && ev.ToolCall != nil {
+			ap.cmdRunning = true
+			var p struct {
+				Command string `json:"command"`
+			}
+			if json.Unmarshal(ev.ToolCall.Arguments, &p) == nil && p.Command != "" {
+				ap.cmdLiveCmd = strings.Join(strings.Fields(p.Command), " ")
+			}
+		}
 		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" {
 			if ap.opts.Verbose {
 				ap.appendTranscript(ap.ui.ToolCall(ev.ToolName, ap.lastArgs, true))
 			}
 		}
+	case "tool_output":
+		if ev.ToolName == "run_command" && ap.cmdRunning {
+			ap.cmdLiveActive = true
+			ap.cmdLiveBuf.WriteString(ev.Content)
+			// Keep the live buffer bounded so long commands stay fast.
+			if ap.cmdLiveBuf.Len() > 32*1024 {
+				tail := ap.cmdLiveBuf.String()
+				ap.cmdLiveBuf.Reset()
+				ap.cmdLiveBuf.WriteString(tail[len(tail)-16*1024:])
+			}
+		}
 	case "tool_result":
+		if ev.ToolName == "run_command" {
+			ap.cmdRunning = false
+			ap.cmdLiveActive = false
+			ap.cmdLiveBuf.Reset()
+			ap.cmdLiveCmd = ""
+		}
 		args := ap.lastArgs
 		if ev.ToolCall != nil && ev.ToolCall.ID != "" {
 			if a, ok := ap.pendingArgs[ev.ToolCall.ID]; ok {
@@ -315,12 +392,18 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		} else {
 			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ev.Content))
 		}
+	case "task_done":
+		ap.appendTranscript(fmt.Sprintf("  %s·%s Task %s%s%s %s\n", ap.theme.Dim, reset, ap.theme.Accent, ev.ToolName, reset, ev.ToolResult))
 	case "retry":
 		ap.appendTranscript(fmt.Sprintf("%s%s: %s%s\n", dim, ev.Content, ev.Error, reset))
 		ap.statusMsg = ev.Content
 	case "error":
 		ap.streaming = false
 		ap.streamBuf.Reset()
+		ap.reasoningActive = false
+		ap.reasoningBuf.Reset()
+		ap.cmdLiveActive = false
+		ap.cmdLiveBuf.Reset()
 		ap.appendTranscript(fmt.Sprintf("\n%serror: %s%s\n\n", dim, ev.Error, reset))
 	}
 }
@@ -348,6 +431,13 @@ func (ap *app) draw() {
 	header := components.RenderBanner(ap.theme, w, info)
 
 	transcript := header + ap.transcript.String()
+	if ap.reasoningActive && ap.reasoningBuf.Len() > 0 {
+		secs := int(time.Since(ap.reasoningStart).Seconds())
+		transcript += ap.formatReasoningBlock(ap.reasoningBuf.String(), secs, ap.expanded, w, true)
+	}
+	if ap.cmdLiveActive && ap.cmdLiveBuf.Len() > 0 {
+		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), w)
+	}
 	if ap.streaming && ap.streamBuf.Len() > 0 {
 		if ap.markdownEnabled() {
 			transcript += "\n" + ap.ui.MarkdownWidth(ap.streamBuf.String(), w)
@@ -396,49 +486,91 @@ func (ap *app) draw() {
 		}
 		ap.sv.Screen.HideCursor()
 	} else {
-		// Wrap prompt character-by-character so cursor coordinates always match exactly.
-		promptText := "> " + string(ap.buf)
+		// Collapse tall pasted drafts into a highlighted chip, keeping the
+		// trailing line visible so the user can keep typing after a paste.
+		const maxPromptLines = 6
+		rawBuf := string(ap.buf)
+		bufLines := strings.Count(rawBuf, "\n") + 1
 		var innerRows [][]components.StyledCell
-		var curLine []components.StyledCell
-		baseRunes := []rune(promptText)
-		for idx, r := range baseRunes {
-			if r == '\n' {
-				innerRows = append(innerRows, curLine)
-				curLine = nil
-				continue
+		if len(ap.buf) == 0 {
+			placeholder := fmt.Sprintf("%s>%s %sGive a task%s", ap.theme.Bold, reset, ap.theme.Dim, reset)
+			innerRows = [][]components.StyledCell{
+				components.ParseANSILine(placeholder, ap.sv.BaseStyle),
 			}
-			st := ap.sv.BaseStyle
-			if idx < 2 {
-				st = st.Bold(true)
+			curRow = 1
+			curCol = 2
+		} else if bufLines > maxPromptLines {
+			lastNL := strings.LastIndexByte(rawBuf, '\n')
+			pastedLines := strings.Count(rawBuf[:lastNL+1], "\n")
+			trailing := rawBuf[lastNL+1:]
+			chipBg := "\033[48;2;46;46;56m"
+			chip := fmt.Sprintf("%s%s[~Pasted %d lines]%s", chipBg, ap.theme.Accent, pastedLines, reset)
+			prefixPlain := fmt.Sprintf("> [~Pasted %d lines] ", pastedLines)
+			line := fmt.Sprintf("%s>%s %s %s", ap.theme.Bold, reset, chip, trailing)
+			innerRows = [][]components.StyledCell{
+				components.ParseANSILine(line, ap.sv.BaseStyle),
 			}
-			curLine = append(curLine, components.StyledCell{R: r, Style: st})
-			if len(curLine) >= w {
-				innerRows = append(innerRows, curLine)
-				curLine = nil
+			curRow = 1
+			curCol = len([]rune(prefixPlain)) + len([]rune(trailing))
+			if curCol >= w {
+				curCol = w - 1
+			}
+		} else {
+			// Wrap prompt character-by-character so cursor coordinates always match exactly.
+			promptText := "> " + rawBuf
+			var curLine []components.StyledCell
+			baseRunes := []rune(promptText)
+			for idx, r := range baseRunes {
+				if r == '\n' {
+					innerRows = append(innerRows, curLine)
+					curLine = nil
+					continue
+				}
+				st := ap.sv.BaseStyle
+				if idx < 2 {
+					st = st.Bold(true)
+				}
+				curLine = append(curLine, components.StyledCell{R: r, Style: st})
+				if len(curLine) >= w {
+					innerRows = append(innerRows, curLine)
+					curLine = nil
+				}
+			}
+			innerRows = append(innerRows, curLine)
+
+			// Compute cursor row/col across newlines and exact wrapping (+1 for top rule)
+			curRow = 1
+			curCol = 2
+			for i := 0; i < ap.cursor && i < len(ap.buf); i++ {
+				if ap.buf[i] == '\n' {
+					curRow++
+					curCol = 0
+				} else {
+					curCol++
+					if curCol >= w {
+						curRow++
+						curCol = 0
+					}
+				}
 			}
 		}
-		innerRows = append(innerRows, curLine)
+
+		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuAbove {
+			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+				promptRows = append(promptRows, components.ParseANSILine(qline, ap.sv.BaseStyle))
+			}
+		}
 
 		// Frame the prompt between two thin gradient horizontal rules
 		rule := components.ParseANSILine(ap.theme.Gradient(strings.Repeat("─", w)), ap.sv.BaseStyle)
-		promptRows = make([][]components.StyledCell, 0, len(innerRows)+2)
+		promptRows = make([][]components.StyledCell, len(promptRows), len(promptRows)+len(innerRows)+2)
 		promptRows = append(promptRows, rule)
 		promptRows = append(promptRows, innerRows...)
 		promptRows = append(promptRows, rule)
 
-		// Compute cursor row/col across newlines and exact wrapping (+1 for top rule)
-		curRow = 1
-		curCol = 2
-		for i := 0; i < ap.cursor && i < len(ap.buf); i++ {
-			if ap.buf[i] == '\n' {
-				curRow++
-				curCol = 0
-			} else {
-				curCol++
-				if curCol >= w {
-					curRow++
-					curCol = 0
-				}
+		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuBelow {
+			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+				addExtra(qline)
 			}
 		}
 
@@ -502,6 +634,14 @@ func isCtrlC(e *tcell.EventKey) bool {
 const hintWindow = 2 * time.Second
 
 func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agentDone chan<- error) bool {
+	if ap.activeQuick != nil {
+		if consumed, done := ap.activeQuick.HandleKey(e); consumed {
+			if done {
+				ap.activeQuick = nil
+			}
+			return false
+		}
+	}
 	if isCtrlC(e) {
 		ap.escHint = false
 		if ap.ctrlCHint && time.Since(ap.ctrlCAt) < hintWindow {
@@ -780,6 +920,11 @@ func (ap *app) handleSlash(cmd string) bool {
 			ap.appendTranscript(fmt.Sprintf("  %s%s%s — %s\n", bold, t.Name, reset, t.Description))
 		}
 		ap.appendTranscript("\n")
+	case "/reasoning":
+		ap.editReasoning()
+		ap.recompose()
+		ap.sv.Screen.Sync()
+		return false
 	case "/settings":
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
 		ap.applySettings()
@@ -998,6 +1143,72 @@ func (ap *app) pickProvider() {
 	}
 }
 
+func (ap *app) editReasoning() {
+	cfg, _ := config.LoadReasoningConfig()
+	model := ap.opts.Agent.Model()
+	prov := ap.activeProvName
+	isModel := true
+
+	var build func() *components.ReasoningQuickMenu
+	build = func() *components.ReasoningQuickMenu {
+		var key, scopeLabel string
+		var rule config.ReasoningRule
+		if isModel {
+			key = model
+			scopeLabel = "model: " + model
+			rule = cfg.Models[key]
+		} else {
+			key = prov
+			scopeLabel = "provider: " + prov
+			rule = cfg.Providers[key]
+		}
+		levels := rule.EffectiveLevels()
+		idx := 0
+		for i, lv := range levels {
+			if lv == rule.Effort {
+				idx = i
+				break
+			}
+		}
+		return &components.ReasoningQuickMenu{
+			Pos:        components.QuickMenuBelow,
+			ScopeLabel: scopeLabel,
+			Enabled:    rule.Enabled,
+			Levels:     append([]string(nil), levels...),
+			Index:      idx,
+			OnAction: func(action string, q *components.ReasoningQuickMenu) {
+				switch action {
+				case "scope":
+					isModel = !isModel
+					ap.activeQuick = build()
+				case "save":
+					rule.Enabled = q.Enabled
+					rule.Levels = q.Levels
+					if q.Enabled {
+						rule.Effort = q.Levels[q.Index]
+					} else {
+						rule.Effort = ""
+					}
+					if isModel {
+						cfg.Models[key] = rule
+					} else {
+						cfg.Providers[key] = rule
+					}
+					_ = config.SaveReasoningConfig(cfg)
+					if eff, _, enabled := cfg.Resolve(prov, model); enabled && eff != "" {
+						ap.opts.Agent.SetReasoningEffort(eff)
+						ap.appendTranscript(fmt.Sprintf("%sreasoning -> %s%s\n\n", dim, eff, reset))
+					} else {
+						ap.opts.Agent.SetReasoningEffort("")
+						ap.appendTranscript(fmt.Sprintf("%sreasoning -> default%s\n\n", dim, reset))
+					}
+				}
+			},
+		}
+	}
+	ap.activeQuick = build()
+}
+
 func (ap *app) recompose() {
 	sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID)
 	if len(sess.Messages) <= 1 {
@@ -1017,8 +1228,15 @@ func (ap *app) replaySession(sess *agent.Session) {
 	for _, m := range sess.Messages {
 		switch m.Role {
 		case llm.RoleUser:
+			if strings.HasPrefix(strings.TrimSpace(m.Content), "<system ") {
+				continue
+			}
 			ap.appendTranscript(ap.formatUserBlock(m.Content))
 		case llm.RoleAssistant:
+			if m.Reasoning != "" {
+				w, _ := ap.sv.Screen.Size()
+				ap.appendTranscript(ap.formatReasoningBlock(m.Reasoning, 0, ap.expanded, w, false))
+			}
 			if m.Content != "" {
 				w, _ := ap.sv.Screen.Size()
 				ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidth(m.Content, w)))
@@ -1080,10 +1298,151 @@ func plural(n int, singular, pluralForm string) string {
 	return fmt.Sprintf("%d %s", n, pluralForm)
 }
 
+func wrapPlainLines(text string, width int) []string {
+	if width < 10 {
+		width = 10
+	}
+	var out []string
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+		words := strings.Fields(raw)
+		if len(words) == 0 {
+			out = append(out, "")
+			continue
+		}
+		line := words[0]
+		for _, w := range words[1:] {
+			if len([]rune(line))+1+len([]rune(w)) > width {
+				out = append(out, line)
+				line = w
+			} else {
+				line += " " + w
+			}
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func estimateTokens(text string) int {
+	n := len([]rune(text))
+	if n == 0 {
+		return 0
+	}
+	t := (n + 3) / 4
+	if t < 1 {
+		t = 1
+	}
+	return t
+}
+
+func stripNonSGR(s string) string {
+	var sb strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\033' && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && !((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= 'a' && s[j] <= 'z')) {
+				j++
+			}
+			if j < len(s) {
+				if s[j] == 'm' {
+					sb.WriteString(s[i : j+1])
+				}
+				i = j
+				continue
+			}
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+func (ap *app) formatLiveTTY(raw string, width int) string {
+	innerW := width - 6
+	if innerW < 24 {
+		innerW = 24
+	}
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	rawLines := strings.Split(norm, "\n")
+	var lines []string
+	for _, rl := range rawLines {
+		// Handle bare \r progress-bar overwrites by keeping the last segment.
+		if idx := strings.LastIndexByte(rl, '\r'); idx >= 0 {
+			rl = rl[idx+1:]
+		}
+		rl = stripNonSGR(rl)
+		rl = strings.ReplaceAll(rl, "\t", "    ")
+		if strings.TrimSpace(rl) == "" {
+			continue
+		}
+		lines = append(lines, rl)
+	}
+	if len(lines) > 5 {
+		lines = lines[len(lines)-5:]
+	}
+	var sb strings.Builder
+	header := "live output"
+	if ap.cmdLiveCmd != "" {
+		header = components.ClampANSI(ap.cmdLiveCmd, innerW)
+	}
+	fmt.Fprintf(&sb, "  %s┌─%s %s%s%s\n", ap.theme.Border, reset, ap.theme.Dim, header, reset)
+	for _, line := range lines {
+		clamped := components.ClampANSI(line, innerW)
+		if strings.Contains(clamped, "\033[") {
+			fmt.Fprintf(&sb, "  %s│%s %s%s\n", ap.theme.Border, reset, clamped, reset)
+		} else {
+			fmt.Fprintf(&sb, "  %s│%s %s\n", ap.theme.Border, reset, clamped)
+		}
+	}
+	fmt.Fprintf(&sb, "  %s└%s\n", ap.theme.Border, strings.Repeat("─", innerW+1)+reset)
+	return sb.String()
+}
+
+func (ap *app) formatReasoningBlock(text string, secs int, expanded bool, width int, live bool) string {
+	tokens := estimateTokens(text)
+	label := "Thought"
+	if live {
+		label = "Thinking"
+	}
+	var meta string
+	if secs > 0 {
+		meta = fmt.Sprintf("%ds · %d tokens", secs, tokens)
+	} else {
+		meta = fmt.Sprintf("%d tokens", tokens)
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "  %s·%s %s %s%s%s\n", ap.theme.Dim, reset, ap.theme.Gradient(label), ap.theme.Dim, meta, reset)
+	if !expanded {
+		return sb.String()
+	}
+	innerW := width - 6
+	if innerW < 16 {
+		innerW = 16
+	}
+	lines := wrapPlainLines(strings.TrimSpace(text), innerW)
+	for _, line := range lines {
+		fmt.Fprintf(&sb, "   %s│%s %s%s%s\n", ap.theme.Border, reset, ap.theme.Dim, line, reset)
+	}
+	sb.WriteByte('\n')
+	return sb.String()
+}
+
 func (ap *app) formatUserBlock(text string) string {
+	const maxUserLines = 6
+	lines := strings.Split(text, "\n")
 	var sb strings.Builder
 	sb.WriteByte('\n')
-	for i, line := range strings.Split(text, "\n") {
+	if !ap.expanded && len(lines) > maxUserLines {
+		chipBg := "\033[48;2;46;46;56m"
+		sb.WriteString(ap.theme.Bold)
+		sb.WriteString("> ")
+		sb.WriteString(reset)
+		sb.WriteString(ap.theme.Accent)
+		sb.WriteString(lines[0])
+		sb.WriteString(reset)
+		fmt.Fprintf(&sb, "\n  %s%s[~Pasted %d lines]%s\n\n", chipBg, ap.theme.Accent, len(lines), reset)
+		return sb.String()
+	}
+	for i, line := range lines {
 		if i == 0 {
 			sb.WriteString(ap.theme.Bold)
 			sb.WriteString("> ")

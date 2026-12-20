@@ -30,6 +30,10 @@ func New(a *agent.Agent) *Server {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/targets", s.handleTargets)
+	s.mux.HandleFunc("GET /v1/tasks", s.handleListTasks)
+	s.mux.HandleFunc("GET /v1/tasks/{id}", s.handleGetTask)
+	s.mux.HandleFunc("POST /v1/tasks/{id}/input", s.handleTaskInput)
+	s.mux.HandleFunc("POST /v1/tasks/{id}/kill", s.handleKillTask)
 	s.mux.HandleFunc("GET /v1/sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /v1/settings", s.handleGetSettings)
 	s.mux.HandleFunc("POST /v1/settings", s.handlePostSettings)

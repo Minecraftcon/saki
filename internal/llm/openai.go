@@ -73,10 +73,11 @@ func (p *OpenAIProvider) buildRequest(req ChatRequest, stream bool) goopenai.Cha
 	}
 
 	return goopenai.ChatCompletionRequest{
-		Model:    req.Model,
-		Messages: msgs,
-		Tools:    tools,
-		Stream:   stream,
+		Model:           req.Model,
+		Messages:        msgs,
+		Tools:           tools,
+		Stream:          stream,
+		ReasoningEffort: req.ReasoningEffort,
 	}
 }
 
@@ -104,6 +105,10 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 }
 
 func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest, onDelta func(string)) (ChatResponse, error) {
+	return p.ChatStreamReasoning(ctx, req, onDelta, nil)
+}
+
+func (p *OpenAIProvider) ChatStreamReasoning(ctx context.Context, req ChatRequest, onDelta func(string), onReasoning func(string)) (ChatResponse, error) {
 	stream, err := p.client.CreateChatCompletionStream(ctx, p.buildRequest(req, true))
 	if err != nil {
 		return ChatResponse{}, err
@@ -130,6 +135,12 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 			continue
 		}
 		d := chunk.Choices[0].Delta
+		if d.ReasoningContent != "" {
+			out.Reasoning += d.ReasoningContent
+			if onReasoning != nil {
+				onReasoning(d.ReasoningContent)
+			}
+		}
 		if d.Content != "" {
 			out.Content += d.Content
 			if onDelta != nil {
