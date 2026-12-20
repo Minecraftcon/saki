@@ -8,7 +8,24 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
-var overlayPoll func() tcell.Event
+var (
+	overlayPoll  func() tcell.Event
+	overlayTheme Theme
+	hasOvTheme   bool
+)
+
+// SetOverlayTheme sets the default theme used by all Tcell* overlay submenus.
+func SetOverlayTheme(t Theme) {
+	overlayTheme = t
+	hasOvTheme = true
+}
+
+func currentOverlayTheme() Theme {
+	if hasOvTheme {
+		return overlayTheme
+	}
+	return ThemeByName("default")
+}
 
 // SetOverlayEventSource sets the event reader used by Tcell* overlay functions.
 func SetOverlayEventSource(fn func() tcell.Event) {
@@ -44,9 +61,10 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 		w, h := s.Size()
 		s.Clear()
 
-		header := fmt.Sprintf("%s%s%s", Bold, title, Reset)
+		t := currentOverlayTheme()
+		header := t.Gradient(title)
 		if len(query) > 0 {
-			header += fmt.Sprintf(" %s/ %s%s", Dim, string(query), Reset)
+			header += fmt.Sprintf(" %s/ %s%s", t.Dim, string(query), Reset)
 		}
 		drawTextRow(s, 0, w, header, tcell.StyleDefault)
 
@@ -83,14 +101,14 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 			for i := start; i < end; i++ {
 				item := items[matches[i]]
 				if i == selected {
-					drawTextRow(s, y, w, fmt.Sprintf(" > %s%s%s", Bold, item, Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, fmt.Sprintf(" %s>%s %s%s%s", t.Accent, Reset, t.Bold, item, Reset), tcell.StyleDefault)
 				} else {
-					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s%s", Dim, item, Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s%s", t.Dim, item, Reset), tcell.StyleDefault)
 				}
 				y++
 			}
 			if rem := len(matches) - end; rem > 0 && y < h {
-				drawTextRow(s, y, w, fmt.Sprintf(" %s(%d more ...)%s", Dim, rem, Reset), tcell.StyleDefault)
+				drawTextRow(s, y, w, fmt.Sprintf(" %s(%d more ...)%s", t.Dim, rem, Reset), tcell.StyleDefault)
 			}
 		}
 		s.HideCursor()
@@ -158,9 +176,10 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 		w, h := s.Size()
 		s.Clear()
 
-		header := fmt.Sprintf("%s%s%s", Bold, title, Reset)
+		t := currentOverlayTheme()
+		header := t.Gradient(title)
 		if len(query) > 0 {
-			header += fmt.Sprintf(" %s/ %s%s", Dim, string(query), Reset)
+			header += fmt.Sprintf(" %s/ %s%s", t.Dim, string(query), Reset)
 		}
 		drawTextRow(s, 0, w, header, tcell.StyleDefault)
 
@@ -201,14 +220,14 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 					mark = "[x]"
 				}
 				if i == selected {
-					drawTextRow(s, y, w, fmt.Sprintf(" > %s%s %s%s", Bold, mark, items[orig], Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, fmt.Sprintf(" %s>%s %s%s %s%s", t.Accent, Reset, t.Bold, mark, items[orig], Reset), tcell.StyleDefault)
 				} else {
-					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s %s%s", Dim, mark, items[orig], Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s %s%s", t.Dim, mark, items[orig], Reset), tcell.StyleDefault)
 				}
 				y++
 			}
 			if rem := len(matches) - end; rem > 0 && y < h {
-				drawTextRow(s, y, w, fmt.Sprintf(" %s(%d more ...)%s", Dim, rem, Reset), tcell.StyleDefault)
+				drawTextRow(s, y, w, fmt.Sprintf(" %s(%d more ...)%s", t.Dim, rem, Reset), tcell.StyleDefault)
 			}
 		}
 		s.HideCursor()
@@ -263,16 +282,17 @@ func TcellField(s tcell.Screen, title, label, hint string) (string, bool) {
 	for {
 		w, _ := s.Size()
 		s.Clear()
+		t := currentOverlayTheme()
 		if title != "" {
-			drawTextRow(s, 0, w, fmt.Sprintf("%s%s%s", Bold, title, Reset), tcell.StyleDefault)
+			drawTextRow(s, 0, w, t.Gradient(title), tcell.StyleDefault)
 		}
 		y := 1
 		if title == "" {
 			y = 0
 		}
-		line := label + string(buf)
+		line := t.Accent + label + Reset + string(buf)
 		if len(buf) == 0 && hint != "" {
-			line += Dim + hint + Reset
+			line += t.Dim + hint + Reset
 		}
 		drawTextRow(s, y, w, line, tcell.StyleDefault)
 		cx := len(label) + len(buf)
@@ -408,6 +428,11 @@ func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
 				b, _ := cur.(bool)
 				vals[it.Key] = !b
 			case SettingSelect:
+				if it.Key == "appearance.theme" {
+					// Pick up themes added/edited under ~/.config/saki/themes since startup.
+					_, _ = ReloadCustomThemes()
+					it.Options = ThemeNames()
+				}
 				if len(it.Options) > 0 {
 					var oIdx int
 					if it.Key == "appearance.theme" {

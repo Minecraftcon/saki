@@ -156,6 +156,8 @@ type ScreenView struct {
 	ScrollOffset int // 0 = pinned to bottom, >0 = lines scrolled up
 	BaseStyle    tcell.Style
 
+	lastW     int
+	lastH     int
 	selecting bool
 	hasSel    bool
 	selStartX int
@@ -312,6 +314,7 @@ func NewScreenView() (*ScreenView, error) {
 		return nil, err
 	}
 	s.EnableMouse()
+	s.EnablePaste()
 	s.Clear()
 	return &ScreenView{
 		Screen:    s,
@@ -351,6 +354,11 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 	if w < 1 || h < 1 {
 		return
 	}
+	// Auto-detect terminal size drift (even if a resize event was missed) and force a clean sync.
+	if sv.lastW != 0 && (w != sv.lastW || h != sv.lastH) {
+		s.Sync()
+	}
+	sv.lastW, sv.lastH = w, h
 
 	s.Clear()
 

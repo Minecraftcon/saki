@@ -27,6 +27,8 @@ type Event struct {
 type Session struct {
 	ID         string        `json:"id"`
 	Name       string        `json:"name,omitempty"`
+	Mode       Mode          `json:"mode,omitempty"`
+	Goal       string        `json:"goal,omitempty"`
 	TargetDir  string        `json:"target_dir,omitempty"`
 	Provider   string        `json:"provider,omitempty"`
 	Model      string        `json:"model,omitempty"`
@@ -171,21 +173,15 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 		Role:    llm.RoleUser,
 		Content: userInput,
 	})
+	mode := ModeInspect
+	sess.Mode = mode
+	sess.Goal = ""
 	sess.UpdatedAt = time.Now()
-
-	tools := a.registry.Tools()
-	tools = append(tools, llm.ToolDef{
-		Name:        "finish_response",
-		Description: "Send the final response to the user and stop the agent loop.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`),
-	})
-	if sess.Name == "" {
-		tools = append(tools, llm.ToolDef{
-			Name:        "set_session_name",
-			Description: "Set a short 2-5 word title for this session based on the user's first message.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"session_name":{"type":"string"}},"required":["session_name"]}`),
-		})
+	if onEvent != nil {
+		onEvent(Event{Type: "mode", Content: string(mode)})
 	}
+
+	allTools := a.registry.Tools()
 	var finalContent string
 
 	a.mu.RLock()
@@ -210,7 +206,7 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 		req := llm.ChatRequest{
 			Model:    model,
 			Messages: sess.Messages,
-			Tools:    tools,
+			Tools:    buildTools(mode, allTools, sess.Name == ""),
 		}
 		backoffs := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
 		for attempt := 0; attempt <= len(backoffs); attempt++ {
@@ -265,9 +261,11 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 			if sess.Name == "" {
 				sess.Name = fallbackSessionName(userInput)
 			}
+			sess.Mode = ModeDone
 			sess.UpdatedAt = time.Now()
 			_ = store.Save(sess)
 			if onEvent != nil {
+				onEvent(Event{Type: "mode", Content: string(ModeDone)})
 				onEvent(Event{Type: "done", Content: finalContent})
 			}
 			return finalContent, nil
@@ -276,7 +274,8 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 		if onEvent != nil {
 			batch := 0
 			for i := range msg.ToolCalls {
-				if msg.ToolCalls[i].Name != "set_session_name" && msg.ToolCalls[i].Name != "finish_response" {
+				n := msg.ToolCalls[i].Name
+				if n != "set_session_name" && n != "finish_response" && n != "enter_edit_mode" {
 					batch++
 				}
 			}
@@ -314,15 +313,29 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 						Content: finalContent,
 					})
 				}
+				sess.Mode = ModeDone
 				sess.UpdatedAt = time.Now()
 				_ = store.Save(sess)
 				if onEvent != nil {
 					if finalContent != "" {
 						onEvent(Event{Type: "assistant", Content: finalContent})
 					}
+					onEvent(Event{Type: "mode", Content: string(ModeDone)})
 					onEvent(Event{Type: "done", Content: finalContent})
 				}
 				return finalContent, nil
+			} else if tc.Name == "enter_edit_mode" {
+				var p struct {
+					Goal string `json:"goal"`
+				}
+				_ = json.Unmarshal(tc.Arguments, &p)
+				mode = ModeEdit
+				sess.Mode = mode
+				sess.Goal = strings.TrimSpace(p.Goal)
+				result = "entered edit mode"
+				if onEvent != nil {
+					onEvent(Event{Type: "mode", Content: string(mode), ToolResult: sess.Goal})
+				}
 			} else if tc.Name == "set_session_name" {
 				var p struct {
 					SessionName string `json:"session_name"`
@@ -333,6 +346,8 @@ func (a *Agent) Run(ctx context.Context, sessionID, userInput string, onEvent fu
 				} else {
 					result = "invalid session_name"
 				}
+			} else if mode == ModeInspect && !isReadOnlyTool(tc.Name) {
+				result = fmt.Sprintf("error: %s is locked in inspect mode; call enter_edit_mode(goal) first", tc.Name)
 			} else {
 				var execErr error
 				result, execErr = a.registry.Execute(ctx, tc.Name, tc.Arguments)

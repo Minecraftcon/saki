@@ -147,6 +147,10 @@ func (m *Manager) OpenSettings(vals map[string]any) {
 				b, _ := cur.(bool)
 				vals[it.Key] = !b
 			case SettingSelect:
+				if it.Key == "appearance.theme" {
+					_, _ = ReloadCustomThemes()
+					it.Options = ThemeNames()
+				}
 				if len(it.Options) > 0 {
 					oIdx := m.PickOne(it.Label, it.Options)
 					if oIdx >= 0 {

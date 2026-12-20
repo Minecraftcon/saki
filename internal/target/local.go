@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"saki/internal/llm"
@@ -247,6 +248,14 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		defer cancel()
 		cmd := exec.CommandContext(cmdCtx, "bash", "-c", p.Command)
 		cmd.Dir = l.root
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process != nil {
+				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
+		}
+		cmd.WaitDelay = 2 * time.Second
 		if scratch := ScratchDirFromContext(ctx); scratch != "" {
 			cmd.Env = append(os.Environ(), "SCRATCH="+scratch)
 		}

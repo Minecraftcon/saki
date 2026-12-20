@@ -13,11 +13,13 @@ import (
 	"saki/internal/llm"
 )
 
-// SessionState stores per-session metadata (provider, model, target).
+// SessionState stores per-session metadata (provider, model, target, mode, goal).
 type SessionState struct {
 	Provider  string    `json:"provider,omitempty"`
 	Model     string    `json:"model,omitempty"`
 	Target    string    `json:"target,omitempty"`
+	Mode      Mode      `json:"mode,omitempty"`
+	Goal      string    `json:"goal,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -149,6 +151,8 @@ func (s *SessionStore) Save(sess *Session) error {
 		Provider:  sess.Provider,
 		Model:     sess.Model,
 		Target:    sess.TargetDir,
+		Mode:      sess.Mode,
+		Goal:      sess.Goal,
 		UpdatedAt: sess.UpdatedAt,
 	}
 	stBytes, err := json.MarshalIndent(st, "", "  ")
