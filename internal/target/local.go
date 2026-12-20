@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -84,10 +85,69 @@ func ScratchDirFromContext(ctx context.Context) string {
 	return ""
 }
 
+// maxCommandOutputBytes caps run_command output returned to the model.
+// Output past this is truncated (head + tail kept) and the full text is
+// saved to the session output folder, with the path in the result hint.
+const maxCommandOutputBytes = 42 * 1024
+
+// outputDirFromContext resolves where oversized command output is saved:
+// an "output" folder beside the session's tasks/ (or scratch/) directory,
+// falling back to $TMPDIR/saki-output outside a session.
+func outputDirFromContext(ctx context.Context) string {
+	if d := TaskDirFromContext(ctx); d != "" {
+		return filepath.Join(filepath.Dir(d), "output")
+	}
+	if d := ScratchDirFromContext(ctx); d != "" {
+		return filepath.Join(filepath.Dir(d), "output")
+	}
+	return filepath.Join(os.TempDir(), "saki-output")
+}
+
 // LocalTarget exposes filesystem and shell tools scoped to a root directory.
 type LocalTarget struct {
-	root  string
-	tasks *TaskManager
+	root      string
+	tasks     *TaskManager
+	outputSeq atomic.Int64
+}
+
+// saveFullOutput writes out to the session output folder and returns its path.
+func (l *LocalTarget) saveFullOutput(ctx context.Context, out string) string {
+	dir := outputDirFromContext(ctx)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ""
+	}
+	name := fmt.Sprintf("output-%d-%d.log", time.Now().UnixNano(), l.outputSeq.Add(1))
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+		return ""
+	}
+	return path
+}
+
+// capCommandOutput enforces maxCommandOutputBytes on run_command results:
+// within the cap the output is returned unchanged; over it, the full text
+// is saved to the session output folder and head+tail are returned with a
+// marker naming the saved path.
+func (l *LocalTarget) capCommandOutput(ctx context.Context, out string) string {
+	if len(out) <= maxCommandOutputBytes {
+		return out
+	}
+	saved := l.saveFullOutput(ctx, out)
+	half := maxCommandOutputBytes / 2
+	head, tail := out[:half], out[len(out)-half:]
+	// Adjust to line boundaries where possible (avoid slicing mid-line).
+	if i := strings.LastIndex(head, "\n"); i > half/2 {
+		head = head[:i+1]
+	}
+	if i := strings.Index(tail, "\n"); i >= 0 && i < half/2 {
+		tail = tail[i+1:]
+	}
+	where := "; could not save full output to a file"
+	if saved != "" {
+		where = fmt.Sprintf("; full output saved to %s", saved)
+	}
+	marker := fmt.Sprintf("\n... (truncated: showing first %d and last %d of %d bytes%s) ...\n", len(head), len(tail), len(out), where)
+	return head + marker + tail
 }
 
 // NewLocalTarget creates a LocalTarget rooted at the given path.
@@ -134,7 +194,7 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 		},
 		{
 			Name:        "run_command",
-			Description: fmt.Sprintf("Run a shell command in a real PTY inside the target root directory. Omit timeout_seconds to auto-background after %ds (tools.default_timeout_s in settings, default 5s) and free the agent immediately (recommended for long-running commands). Explicit timeout_seconds blocks up to 30s (or up to 1800s when wait_for_output is true).", defaultTimeoutSeconds()),
+			Description: fmt.Sprintf("Run a shell command in a real PTY inside the target root directory. Omit timeout_seconds to auto-background after %ds (tools.default_timeout_s in settings, default 5s) and free the agent immediately (recommended for long-running commands). Explicit timeout_seconds blocks up to 30s (or up to 1800s when wait_for_output is true). Output is capped at 42 KB (head + tail shown); when exceeded, the full output is saved to the session output folder and its path is included in the result.", defaultTimeoutSeconds()),
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer"},"wait_for_output":{"type":"boolean"}},"required":["command"]}`),
 		},
 		{
@@ -467,10 +527,11 @@ func (l *LocalTarget) runCommandPTY(ctx context.Context, dir, command string, ti
 		if onOutput != nil && out.Len() > 0 {
 			onOutput(out.String())
 		}
+		result := l.capCommandOutput(ctx, out.String())
 		if rerr != nil {
-			return out.String() + "\nerror: " + rerr.Error(), nil
+			return result + "\nerror: " + rerr.Error(), nil
 		}
-		return out.String(), nil
+		return result, nil
 	}
 
 	var mu sync.Mutex
@@ -525,6 +586,7 @@ func (l *LocalTarget) runCommandPTY(ctx context.Context, dir, command string, ti
 		mu.Lock()
 		result := strings.ReplaceAll(out.String(), "\r\n", "\n")
 		mu.Unlock()
+		result = l.capCommandOutput(ctx, result)
 		if waitErr != nil {
 			return result + "\nerror: " + waitErr.Error(), nil
 		}
@@ -536,13 +598,20 @@ func (l *LocalTarget) runCommandPTY(ctx context.Context, dir, command string, ti
 		initial := append([]byte(nil), out.Bytes()...)
 		mu.Unlock()
 		info := l.tasks.Promote(cmd, ptmx, command, TaskDirFromContext(ctx), initial, nil, readDone)
+		// Tail lines can still be enormous; cap the inline output (the
+		// full stream is already in log_file).
+		outputTail := info.OutputTail
+		if len(outputTail) > maxCommandOutputBytes {
+			outputTail = fmt.Sprintf("... (truncated to last %d of %d bytes; full output in log_file) ...\n%s",
+				maxCommandOutputBytes, len(outputTail), outputTail[len(outputTail)-maxCommandOutputBytes:])
+		}
 		return formatJSON(map[string]any{
 			"status":     "backgrounded",
 			"task_id":    info.TaskID,
 			"command":    info.Command,
 			"elapsed_ms": info.ElapsedMs,
 			"log_file":   info.LogFile,
-			"output":     info.OutputTail,
+			"output":     outputTail,
 			"hint":       info.Hint,
 		}), nil
 

@@ -107,6 +107,12 @@ Every user prompt starts in **inspect** mode. Tool availability is gated by mode
   message is injected when it finishes.
 - Explicit `timeout_seconds` blocks up to 30 s (up to 1800 s with
   `wait_for_output=true`).
+- **Output cap (42 KB):** foreground results over 42 KB are truncated
+  head+tail with a `... (truncated: … full output saved to <path>) ...` marker;
+  the complete output is written to the session **output folder**
+  (`<session_dir>/output/output-<ts>-<seq>.log`, beside `tasks/`; falls back
+  to `$TMPDIR/saki-output` outside a session). Backgrounded-task inline
+  output is likewise capped, with the full stream in its `log_file`.
 - `$SCRATCH` is exported into every `run_command` environment, pointing at the
   active session's scratch directory (see §11).
 - Task output logs live in `<session_dir>/tasks/<task_id>.log`; inspect with
