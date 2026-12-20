@@ -38,7 +38,7 @@ func (w *WebTarget) Tools() []llm.ToolDef {
 	return []llm.ToolDef{
 		{
 			Name:        "web",
-			Description: "Search the web or fetch a web page. Defaults to keyless providers (duckduckgo for search, direct for fetch). Optional keyed providers (tinyfish, tavily, brave) can be configured in ~/.config/saki/web.json.",
+			Description: "Search the web or fetch a web page using the providers configured in ~/.config/saki/web.json (keyless duckduckgo for search / direct for fetch by default; keyed tinyfish, tavily, brave). A configured keyed provider that is missing its key or fails returns an explicit error — it never silently falls back to a keyless provider.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["search","fetch"]},"query":{"type":"string","description":"Search query (for action=search)."},"url":{"type":"string","description":"URL to fetch (for action=fetch)."},"provider":{"type":"string","description":"Optional provider override: duckduckgo, direct, tinyfish, tavily, brave."},"max_results":{"type":"integer","description":"Maximum search results (default: 5)."}},"required":["action"]}`),
 		},
 	}
@@ -140,11 +140,49 @@ func (w *WebTarget) searchDuckDuckGo(ctx context.Context, query string, max int)
 	return strings.TrimRight(sb.String(), "\n"), nil
 }
 
-func (w *WebTarget) searchTavily(ctx context.Context, pc config.WebProviderConfig, query string, max int) (string, error) {
-	key := config.ExpandEnvVars(pc.APIKey)
-	if key == "" {
-		return w.searchDuckDuckGo(ctx, query, max)
+var reEnvPlaceholder = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
+
+// resolvedKey expands {ENV_VAR} placeholders in a provider API key.
+func resolvedKey(pc config.WebProviderConfig) string {
+	return strings.TrimSpace(config.ExpandEnvVars(pc.APIKey))
+}
+
+// keyError returns a user-actionable error when a keyed provider has no
+// usable key: unset, or a {PLACEHOLDER} whose env var is not set
+// (ExpandEnvVars leaves those literal). Keyed providers never silently
+// fall back to a keyless one — misconfiguration is reported as-is.
+func keyError(provider string, pc config.WebProviderConfig) string {
+	key := resolvedKey(pc)
+	if m := reEnvPlaceholder.FindString(key); m != "" {
+		return fmt.Sprintf("error: %s API key placeholder %s was not expanded — set the %s environment variable, or paste a real key in /settings → Tools → Web search keys…", provider, m, strings.Trim(m, "{}"))
 	}
+	if key == "" {
+		return fmt.Sprintf("error: %s is configured but no API key is set — add one in /settings → Tools → Web search keys… (web.json also accepts a {…_API_KEY} placeholder)", provider)
+	}
+	return ""
+}
+
+// httpError formats a non-2xx provider response, preferring the API's
+// structured {"error":{"code","message"}} shape when present.
+func httpError(provider, action string, resp *http.Response) string {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var parsed struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && parsed.Error.Code != "" {
+		return fmt.Sprintf("error: %s %s failed (%d %s): %s", provider, action, resp.StatusCode, parsed.Error.Code, strings.TrimSpace(parsed.Error.Message))
+	}
+	return fmt.Sprintf("error: %s %s failed (%d): %s", provider, action, resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+func (w *WebTarget) searchTavily(ctx context.Context, pc config.WebProviderConfig, query string, max int) (string, error) {
+	if msg := keyError("tavily", pc); msg != "" {
+		return msg, nil
+	}
+	key := resolvedKey(pc)
 	base := pc.BaseURL
 	if base == "" {
 		base = "https://api.tavily.com/search"
@@ -154,13 +192,19 @@ func (w *WebTarget) searchTavily(ctx context.Context, pc config.WebProviderConfi
 		"query":       query,
 		"max_results": max,
 	})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base, bytes.NewReader(payload))
+	if err != nil {
+		return "error: tavily search: " + err.Error(), nil
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return "error: " + err.Error(), nil
+		return "error: tavily search: " + err.Error(), nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return httpError("tavily", "search", resp), nil
+	}
 	var parsed struct {
 		Results []struct {
 			Title   string `json:"title"`
@@ -182,22 +226,28 @@ func (w *WebTarget) searchTavily(ctx context.Context, pc config.WebProviderConfi
 }
 
 func (w *WebTarget) searchBrave(ctx context.Context, pc config.WebProviderConfig, query string, max int) (string, error) {
-	key := config.ExpandEnvVars(pc.APIKey)
-	if key == "" {
-		return w.searchDuckDuckGo(ctx, query, max)
+	if msg := keyError("brave", pc); msg != "" {
+		return msg, nil
 	}
+	key := resolvedKey(pc)
 	base := pc.BaseURL
 	if base == "" {
 		base = "https://api.search.brave.com/res/v1/web/search"
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"?q="+url.QueryEscape(query)+fmt.Sprintf("&count=%d", max), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"?q="+url.QueryEscape(query)+fmt.Sprintf("&count=%d", max), nil)
+	if err != nil {
+		return "error: brave search: " + err.Error(), nil
+	}
 	req.Header.Set("X-Subscription-Token", key)
 	req.Header.Set("Accept", "application/json")
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return "error: " + err.Error(), nil
+		return "error: brave search: " + err.Error(), nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return httpError("brave", "search", resp), nil
+	}
 	var parsed struct {
 		Web struct {
 			Results []struct {
@@ -220,48 +270,125 @@ func (w *WebTarget) searchBrave(ctx context.Context, pc config.WebProviderConfig
 	return strings.TrimRight(sb.String(), "\n"), nil
 }
 
+// TinyFish (TinySearch): GET https://api.search.tinyfish.ai/?query=… with
+// an X-API-Key header. Returns ranked results (10/page); max_results only
+// truncates locally.
 func (w *WebTarget) searchTinyFish(ctx context.Context, pc config.WebProviderConfig, query string, max int) (string, error) {
-	key := config.ExpandEnvVars(pc.APIKey)
-	if key == "" {
-		return w.searchDuckDuckGo(ctx, query, max)
+	if msg := keyError("tinyfish", pc); msg != "" {
+		return msg, nil
 	}
 	base := pc.BaseURL
 	if base == "" {
-		base = "https://api.tinyfish.io/v1/search"
+		base = "https://api.search.tinyfish.ai"
 	}
-	payload, _ := json.Marshal(map[string]any{"query": query, "max_results": max})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base, bytes.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+key)
+	u, err := url.Parse(base)
+	if err != nil {
+		return "error: tinyfish search: " + err.Error(), nil
+	}
+	q := u.Query()
+	q.Set("query", query)
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "error: tinyfish search: " + err.Error(), nil
+	}
+	req.Header.Set("X-API-Key", resolvedKey(pc))
+	req.Header.Set("Accept", "application/json")
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return "error: " + err.Error(), nil
+		return "error: tinyfish search: " + err.Error(), nil
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	return string(data), nil
+	if resp.StatusCode >= 400 {
+		return httpError("tinyfish", "search", resp), nil
+	}
+	var parsed struct {
+		Results []struct {
+			Position int    `json:"position"`
+			Title    string `json:"title"`
+			URL      string `json:"url"`
+			Snippet  string `json:"snippet"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return "error: tinyfish search: bad response: " + err.Error(), nil
+	}
+	if len(parsed.Results) == 0 {
+		return "no results found", nil
+	}
+	n := len(parsed.Results)
+	if max > 0 && n > max {
+		n = max
+	}
+	var sb strings.Builder
+	for i := 0; i < n; i++ {
+		r := parsed.Results[i]
+		fmt.Fprintf(&sb, "%d. %s\n   %s\n   %s\n", i+1, r.Title, r.URL, strings.TrimSpace(r.Snippet))
+	}
+	return strings.TrimRight(sb.String(), "\n"), nil
 }
 
+// TinyFish (TinyFetch): POST https://api.fetch.tinyfish.ai with
+// {"urls":[…],"format":"markdown"} and an X-API-Key header. A single
+// BaseURL override names the search host; the fetch host is derived by
+// swapping api.search. → api.fetch. (unchanged when not present).
 func (w *WebTarget) fetchTinyFish(ctx context.Context, pc config.WebProviderConfig, targetURL string) (string, error) {
-	key := config.ExpandEnvVars(pc.APIKey)
-	if key == "" {
-		return w.fetchDirect(ctx, targetURL)
+	if msg := keyError("tinyfish", pc); msg != "" {
+		return msg, nil
 	}
-	base := pc.BaseURL
-	if base == "" {
-		base = "https://api.tinyfish.io/v1/fetch"
+	base := "https://api.fetch.tinyfish.ai"
+	if pc.BaseURL != "" {
+		base = strings.Replace(pc.BaseURL, "api.search.", "api.fetch.", 1)
 	}
-	payload, _ := json.Marshal(map[string]any{"url": targetURL})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base, bytes.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := w.client.Do(req)
+	payload, _ := json.Marshal(map[string]any{"urls": []string{targetURL}, "format": "markdown"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base, bytes.NewReader(payload))
 	if err != nil {
-		return "error: " + err.Error(), nil
+		return "error: tinyfish fetch: " + err.Error(), nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-API-Key", resolvedKey(pc))
+	// TinyFetch may render pages in a browser (backend timeout up to
+	// 110s); the shared search client timeout is far too short.
+	client := &http.Client{Timeout: 150 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "error: tinyfish fetch: " + err.Error(), nil
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	return string(data), nil
+	if resp.StatusCode >= 400 {
+		return httpError("tinyfish", "fetch", resp), nil
+	}
+	var parsed struct {
+		Results []struct {
+			Title string `json:"title"`
+			URL   string `json:"url"`
+			Text  string `json:"text"`
+		} `json:"results"`
+		Errors []struct {
+			URL    string `json:"url"`
+			Error  string `json:"error"`
+			Status int    `json:"status,omitempty"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return "error: tinyfish fetch: bad response: " + err.Error(), nil
+	}
+	if len(parsed.Results) > 0 && strings.TrimSpace(parsed.Results[0].Text) != "" {
+		text := strings.TrimSpace(parsed.Results[0].Text)
+		const maxBytes = 32 * 1024
+		if len(text) > maxBytes {
+			text = text[:maxBytes] + "\n... (truncated)"
+		}
+		return text, nil
+	}
+	if len(parsed.Errors) > 0 {
+		e := parsed.Errors[0]
+		if e.Status != 0 {
+			return fmt.Sprintf("error: tinyfish fetch failed for %s: %s (%d)", e.URL, e.Error, e.Status), nil
+		}
+		return fmt.Sprintf("error: tinyfish fetch failed for %s: %s", e.URL, e.Error), nil
+	}
+	return "error: tinyfish fetch returned no content", nil
 }
 
 func (w *WebTarget) fetchDirect(ctx context.Context, targetURL string) (string, error) {

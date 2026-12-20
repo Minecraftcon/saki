@@ -90,7 +90,7 @@ type webKeyProvider struct {
 }
 
 var webKeyProviders = []webKeyProvider{
-	{"tinyfish", "TinyFish", "{TINYFISH_API_KEY}", "https://api.tinyfish.io/v1/search"},
+	{"tinyfish", "TinyFish", "{TINYFISH_API_KEY}", "https://api.search.tinyfish.ai"},
 	{"tavily", "Tavily", "{TAVILY_API_KEY}", "https://api.tavily.com/search"},
 	{"brave", "Brave", "{BRAVE_API_KEY}", "https://api.search.brave.com/res/v1/web/search"},
 }
