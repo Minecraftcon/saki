@@ -704,6 +704,10 @@ func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
 				cur = it.Default
 			}
 			switch it.Kind {
+			case SettingAction:
+				if it.Key == "web.configure_keys" {
+					EditWebSearchKeys(m, s, vals)
+				}
 			case SettingBool:
 				b, _ := cur.(bool)
 				vals[it.Key] = !b

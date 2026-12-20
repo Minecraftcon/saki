@@ -16,9 +16,9 @@ func TestWebSettingsUnderTools(t *testing.T) {
 	want := map[string]bool{
 		"web.search_provider": true,
 		"web.fetch_provider":  true,
-		"web.tinyfish_key":    true,
-		"web.tavily_key":      true,
-		"web.brave_key":       true,
+		// Keys/base URLs are configured via the "Web search keys…" action
+		// form, not as scalar rows in the list.
+		"web.configure_keys": true,
 	}
 	found := map[string]bool{}
 	for _, cat := range m.Settings.Categories() {
@@ -56,9 +56,11 @@ func TestSyncWebSettings(t *testing.T) {
 	}
 
 	syncWebSettings(map[string]any{
-		"web.search_provider": "tavily",
-		"web.tavily_key":      "tv-key",
-		"unrelated.key":       "ignored",
+		"web.search_provider":   "tavily",
+		"web.tavily_key":        "{TAVILY_API_KEY}",
+		"web.tavily_base_url":   "https://example.invalid/search",
+		"web.tinyfish_base_url": "https://example.invalid/tf",
+		"unrelated.key":         "ignored",
 	})
 
 	cfg, err := config.LoadWebConfig()
@@ -71,8 +73,14 @@ func TestSyncWebSettings(t *testing.T) {
 	if cfg.FetchProvider != "direct" {
 		t.Errorf("FetchProvider: got %q want direct (preserved)", cfg.FetchProvider)
 	}
-	if got := cfg.Providers["tavily"].APIKey; got != "tv-key" {
-		t.Errorf("tavily key: got %q want tv-key", got)
+	if got := cfg.Providers["tavily"].APIKey; got != "{TAVILY_API_KEY}" {
+		t.Errorf("tavily key: got %q want {TAVILY_API_KEY} placeholder preserved", got)
+	}
+	if got := cfg.Providers["tavily"].BaseURL; got != "https://example.invalid/search" {
+		t.Errorf("tavily base: got %q want synced base url", got)
+	}
+	if got := cfg.Providers["tinyfish"].BaseURL; got != "https://example.invalid/tf" {
+		t.Errorf("tinyfish base: got %q want synced base url", got)
 	}
 	if got := cfg.Providers["brave"].APIKey; got != "keep-me" {
 		t.Errorf("brave key: got %q want keep-me (preserved)", got)

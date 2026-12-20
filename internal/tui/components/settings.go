@@ -18,6 +18,10 @@ const (
 	SettingBool   SettingKind = "bool"
 	SettingString SettingKind = "string"
 	SettingSelect SettingKind = "select"
+	// SettingAction opens a dedicated sub-flow (e.g. the Web Search keys
+	// form) instead of editing a scalar value inline. Handled by key in
+	// OpenSettings/TcellOpenSettings.
+	SettingAction SettingKind = "action"
 )
 
 // SettingItem describes a single configurable setting exposed by a module.
@@ -148,6 +152,10 @@ func (m *Manager) OpenSettings(vals map[string]any) {
 				cur = it.Default
 			}
 			switch it.Kind {
+			case SettingAction:
+				if it.Key == "web.configure_keys" {
+					EditWebSearchKeys(m, nil, vals)
+				}
 			case SettingBool:
 				b, _ := cur.(bool)
 				vals[it.Key] = !b

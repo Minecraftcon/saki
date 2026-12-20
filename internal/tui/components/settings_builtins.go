@@ -1,6 +1,13 @@
 package components
 
-import "saki/internal/config"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/gdamore/tcell/v2"
+
+	"saki/internal/config"
+)
 
 // syncWebSettings mirrors any web.* settings keys (set via /settings) into
 // ~/.config/saki/web.json, which is what the web tool actually reads.
@@ -15,7 +22,11 @@ func syncWebSettings(vals map[string]any) {
 	tinyfishKey, hasTinyfish := vals["web.tinyfish_key"].(string)
 	tavilyKey, hasTavily := vals["web.tavily_key"].(string)
 	braveKey, hasBrave := vals["web.brave_key"].(string)
-	if !hasSearch && !hasFetch && !hasTinyfish && !hasTavily && !hasBrave {
+	tinyfishBase, hasTinyfishBase := vals["web.tinyfish_base_url"].(string)
+	tavilyBase, hasTavilyBase := vals["web.tavily_base_url"].(string)
+	braveBase, hasBraveBase := vals["web.brave_base_url"].(string)
+	if !hasSearch && !hasFetch && !hasTinyfish && !hasTavily && !hasBrave &&
+		!hasTinyfishBase && !hasTavilyBase && !hasBraveBase {
 		return
 	}
 	cfg, _ := config.LoadWebConfig()
@@ -39,14 +50,26 @@ func syncWebSettings(vals map[string]any) {
 	setKey("tinyfish", tinyfishKey, hasTinyfish)
 	setKey("tavily", tavilyKey, hasTavily)
 	setKey("brave", braveKey, hasBrave)
+	setBase := func(name, base string, present bool) {
+		if !present {
+			return
+		}
+		pc := cfg.Providers[name]
+		pc.BaseURL = base
+		cfg.Providers[name] = pc
+	}
+	setBase("tinyfish", tinyfishBase, hasTinyfishBase)
+	setBase("tavily", tavilyBase, hasTavilyBase)
+	setBase("brave", braveBase, hasBraveBase)
 	_ = config.SaveWebConfig(cfg)
 }
 
-// Web settings live as a separate section under the Tools category in
-// /settings (not a top-level category and not a / command). Edits land in
-// settings.json and are mirrored into web.json by syncWebSettings above,
-// which is what the web tool actually reads. Base URLs are not exposed
-// here; they remain editable via web.json / POST /v1/web.
+// Web settings live as a separate "Web Search" section under the Tools
+// category in /settings (not a top-level category and not a / command):
+// provider selects inline, plus a "Web search keys…" action that opens
+// the dedicated key/base-URL form below. Edits land in settings.json and
+// are mirrored into web.json by syncWebSettings above, which is what the
+// web tool actually reads.
 
 type webSettingsModule struct{}
 
@@ -55,9 +78,100 @@ func (webSettingsModule) Settings() []SettingItem {
 	return []SettingItem{
 		{Key: "web.search_provider", Label: "Web search provider", Category: "Tools", Kind: SettingSelect, Options: []string{"duckduckgo", "tinyfish", "tavily", "brave"}, Default: "duckduckgo"},
 		{Key: "web.fetch_provider", Label: "Web fetch provider", Category: "Tools", Kind: SettingSelect, Options: []string{"direct", "tinyfish"}, Default: "direct"},
-		{Key: "web.tinyfish_key", Label: "Web TinyFish API key", Category: "Tools", Kind: SettingString, Default: ""},
-		{Key: "web.tavily_key", Label: "Web Tavily API key", Category: "Tools", Kind: SettingString, Default: ""},
-		{Key: "web.brave_key", Label: "Web Brave API key", Category: "Tools", Kind: SettingString, Default: ""},
+		{Key: "web.configure_keys", Label: "Web search keys…", Category: "Tools", Kind: SettingAction, Default: "configure ›"},
+	}
+}
+
+// webKeyProvider describes one keyed web search/fetch backend for the
+// Configure Keys form. defBase mirrors the built-in default in
+// internal/target/web.go (shown as the field hint, like provider presets).
+type webKeyProvider struct {
+	name, label, envHint, defBase string
+}
+
+var webKeyProviders = []webKeyProvider{
+	{"tinyfish", "TinyFish", "{TINYFISH_API_KEY}", "https://api.tinyfish.io/v1/search"},
+	{"tavily", "Tavily", "{TAVILY_API_KEY}", "https://api.tavily.com/search"},
+	{"brave", "Brave", "{BRAVE_API_KEY}", "https://api.search.brave.com/res/v1/web/search"},
+}
+
+// EditWebSearchKeys is the Web Search key configuration form (Tools section
+// of /settings), reusing the provider-screen pattern: pick a provider, then
+// API Key / Base URL fields with hints. Keys may be literal values or
+// {ENV_VAR} placeholders (expanded by the web tool at runtime). Esc on the
+// list exits; Esc on a field returns to the list without saving that
+// provider. Changes are written to vals and saved (syncing web.json).
+// s == nil selects the non-tcell Manager pickers/fields.
+func EditWebSearchKeys(m *Manager, s tcell.Screen, vals map[string]any) {
+	if vals == nil {
+		return
+	}
+	pick := func(title string, items []string) int {
+		if s != nil {
+			return TcellPickOne(s, title, items)
+		}
+		return m.PickOne(title, items)
+	}
+	field := func(title, label, hint string) (string, bool) {
+		if s != nil {
+			return TcellField(s, title, label, hint)
+		}
+		if hint != "" {
+			label += "[" + hint + "] "
+		}
+		return m.Field(label)
+	}
+	// displayKey never reveals a literal key: placeholders ({ENV_VAR}) are
+	// shown verbatim (not secret), real keys only as a length.
+	displayKey := func(v string) string {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return "not set"
+		}
+		if strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}") {
+			return v
+		}
+		return fmt.Sprintf("set (%d chars)", len(v))
+	}
+	// Seed vals from web.json so the form reflects effective config even
+	// before any web.* key exists in settings.json.
+	if cfg, err := config.LoadWebConfig(); err == nil {
+		for _, p := range webKeyProviders {
+			if _, ok := vals["web."+p.name+"_key"]; !ok {
+				vals["web."+p.name+"_key"] = cfg.Providers[p.name].APIKey
+			}
+			if _, ok := vals["web."+p.name+"_base_url"]; !ok {
+				vals["web."+p.name+"_base_url"] = cfg.Providers[p.name].BaseURL
+			}
+		}
+	}
+
+	for {
+		labels := make([]string, len(webKeyProviders))
+		for i, p := range webKeyProviders {
+			key, _ := vals["web."+p.name+"_key"].(string)
+			base, _ := vals["web."+p.name+"_base_url"].(string)
+			if strings.TrimSpace(base) == "" {
+				base = "(default)"
+			}
+			labels[i] = fmt.Sprintf("%-10s key %-28s base %s", p.label, displayKey(key), base)
+		}
+		idx := pick("Web Search — configure keys", labels)
+		if idx < 0 || idx >= len(webKeyProviders) {
+			return
+		}
+		p := webKeyProviders[idx]
+		key, ok := field(p.label, "API Key (empty clears): ", p.envHint+" or paste key")
+		if !ok {
+			continue
+		}
+		base, ok := field(p.label, "Base URL (empty = default): ", p.defBase)
+		if !ok {
+			continue
+		}
+		vals["web."+p.name+"_key"] = strings.TrimSpace(key)
+		vals["web."+p.name+"_base_url"] = strings.TrimSpace(base)
+		_ = SaveSettings(vals)
 	}
 }
 

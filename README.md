@@ -76,7 +76,7 @@ API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 - `~/.config/saki/providers.json` — Custom providers
 - `~/.config/saki/models.json` — Enabled models per provider
 - `~/.config/saki/settings.json` — Module settings (Tools/Appearance/Agent categories in `/settings`; the Web section under Tools mirrors into `web.json` on save)
-- `~/.config/saki/web.json` — Web search/fetch providers (keyless `duckduckgo`/`direct` by default; optional keyed `tinyfish`/`tavily`/`brave`, keys may use `{ENV_VAR}` expansion)
+- `~/.config/saki/web.json` — Web search/fetch providers (keyless `duckduckgo`/`direct` by default; optional keyed `tinyfish`/`tavily`/`brave` — configure keys/base URLs under `/settings` → Tools → **Web search keys…**, keys may use `{ENV_VAR}` placeholders such as `{TINYFISH_API_KEY}`, expanded at runtime)
 - `~/.config/saki/tools.json` — Per-tool disables (`{"disabled":{"<tool>":true}}`)
 - `~/.config/saki/sysprompt.json` — Structured system prompt (`base` replaces the built-in prompt, `extra` is appended)
 - `~/.config/saki/state.json` — Last active provider & model
