@@ -53,6 +53,57 @@ func appendMsgs(sess *Session, contents ...string) {
 	}
 }
 
+type fakeStreamSummarizer struct{ chunks []string }
+
+func (f *fakeStreamSummarizer) Name() string { return "fake-stream" }
+
+func (f *fakeStreamSummarizer) Chat(_ context.Context, _ llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{}, errFakeMissing // streaming must be preferred
+}
+
+func (f *fakeStreamSummarizer) ChatStream(_ context.Context, _ llm.ChatRequest, onDelta func(string)) (llm.ChatResponse, error) {
+	full := ""
+	for _, c := range f.chunks {
+		onDelta(c)
+		full += c
+	}
+	return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: full}}, nil
+}
+
+func TestCompactStreamsWhenProviderSupportsIt(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fake := &fakeStreamSummarizer{chunks: []string{"## Goal\n", "find the needle\n", "## Succeeded\nsearched"}}
+	a := New(fake, target.NewRegistry(), "model-x", "system prompt", 0)
+	sess := a.GetOrCreateSession("stream-session")
+	appendMsgs(sess, "please find USER-SECRET-NEEDLE", "A:looking", strings.Repeat("filler ", 400), "A:done looking")
+
+	var types []string
+	var deltas strings.Builder
+	did, err := a.Compact(context.Background(), sess, func(ev Event) {
+		types = append(types, ev.Type)
+		if ev.Type == "compaction_delta" {
+			deltas.WriteString(ev.Content)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !did {
+		t.Fatal("expected compaction via streaming")
+	}
+	joined := deltas.String()
+	if !strings.Contains(joined, "find the needle") {
+		t.Errorf("streamed deltas = %q", joined)
+	}
+	last := types[len(types)-1]
+	if last != "compaction" {
+		t.Errorf("last event = %q, want final compaction after deltas (events=%v)", last, types)
+	}
+	if sess.Compaction == nil || !strings.Contains(sess.Compaction.Summary, "## Goal") {
+		t.Errorf("summary not set from stream: %+v", sess.Compaction)
+	}
+}
+
 func TestEstimateTokens(t *testing.T) {
 	msgs := []llm.Message{
 		{Role: llm.RoleSystem, Content: strings.Repeat("s", 400)}, // 100 + 4

@@ -98,21 +98,24 @@ type app struct {
 	reasoningBuf    strings.Builder
 	reasoningActive bool
 	reasoningStart  time.Time
-	cmdLiveBuf      strings.Builder
-	cmdLiveCmd      string
-	cmdLiveActive   bool
-	cmdRunning      bool
-	running         bool
-	runCancel       context.CancelFunc
-	toolCount       int
-	lastArgs        []byte
-	pendingArgs     map[string][]byte
-	lastW           int
-	lastH           int
-	statusMsg       string
-	activeGoal      string
-	spinFrame       int
-	spinTick        int
+	// Live compaction streaming (compaction_delta events -> draw block).
+	compactionBuf    strings.Builder
+	compactionActive bool
+	cmdLiveBuf       strings.Builder
+	cmdLiveCmd       string
+	cmdLiveActive    bool
+	cmdRunning       bool
+	running          bool
+	runCancel        context.CancelFunc
+	toolCount        int
+	lastArgs         []byte
+	pendingArgs      map[string][]byte
+	lastW            int
+	lastH            int
+	statusMsg        string
+	activeGoal       string
+	spinFrame        int
+	spinTick         int
 
 	buf           []rune
 	draft         []rune
@@ -291,6 +294,8 @@ func Run(ctx context.Context, opts Options) error {
 			ap.streamBuf.Reset()
 			ap.reasoningActive = false
 			ap.reasoningBuf.Reset()
+			ap.compactionActive = false
+			ap.compactionBuf.Reset()
 			ap.cmdLiveActive = false
 			ap.cmdLiveBuf.Reset()
 			ap.statusMsg = ""
@@ -350,7 +355,16 @@ func (ap *app) appendTranscript(s string) {
 func (ap *app) handleAgentEvent(ev agent.Event) {
 	switch ev.Type {
 	case "compaction":
-		ap.appendTranscript("\n" + agent.CompactionBlockText(ev.Content) + "\n\n")
+		ap.compactionActive = false
+		ap.compactionBuf.Reset()
+		w, _ := ap.sv.Screen.Size()
+		ap.appendTranscript("\n" + ap.compactionBlockString(ev.Content, w, true) + "\n\n")
+	case "compaction_delta":
+		if !ap.compactionActive {
+			ap.compactionActive = true
+			ap.compactionBuf.Reset()
+		}
+		ap.compactionBuf.WriteString(ev.Content)
 	case "compact_noop":
 		ap.appendTranscript(fmt.Sprintf("%s%s%s\n\n", dim, ev.Content, reset))
 	case "reasoning_delta":
@@ -484,6 +498,8 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		ap.streamBuf.Reset()
 		ap.reasoningActive = false
 		ap.reasoningBuf.Reset()
+		ap.compactionActive = false
+		ap.compactionBuf.Reset()
 		ap.cmdLiveActive = false
 		ap.cmdLiveBuf.Reset()
 		ap.appendTranscript(fmt.Sprintf("\n%serror: %s%s\n\n", dim, ev.Error, reset))
@@ -516,6 +532,11 @@ func (ap *app) draw() {
 	if ap.reasoningActive && ap.reasoningBuf.Len() > 0 {
 		secs := int(time.Since(ap.reasoningStart).Seconds())
 		transcript += ap.formatReasoningBlock(ap.reasoningBuf.String(), secs, ap.expanded, w, true)
+	}
+	if ap.compactionActive && ap.compactionBuf.Len() > 0 {
+		// Live-streamed compaction summary (final block lands in the
+		// transcript on the "compaction" event, markdown-rendered).
+		transcript += "\n" + ap.compactionBlockString(ap.compactionBuf.String(), w, false) + "\n"
 	}
 	if ap.cmdLiveActive && ap.cmdLiveBuf.Len() > 0 {
 		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), w)
@@ -1488,9 +1509,10 @@ func (ap *app) replaySession(sess *agent.Session) {
 		}
 	}
 	compactionShown := sess.Compaction == nil
+	compactionW, _ := ap.sv.Screen.Size()
 	for i, m := range sess.Messages {
 		if !compactionShown && i >= sess.Compaction.FromIndex {
-			ap.appendTranscript(agent.CompactionBlockText(sess.Compaction.Summary) + "\n\n")
+			ap.appendTranscript(ap.compactionBlockString(sess.Compaction.Summary, compactionW, true) + "\n\n")
 			compactionShown = true
 		}
 		switch m.Role {
@@ -1774,6 +1796,39 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 	}
 	fmt.Fprintf(&sb, "  %s└%s\n", ap.theme.Border, strings.Repeat("─", innerW+1)+reset)
 	return sb.String()
+}
+
+// compactionBlockString renders a compaction summary as a full-width,
+// screen-centered block: gradient rules spanning the terminal width with
+// a centered "compaction" title, the summary as markdown (final) or raw
+// streamed text (live), and a closing rule. Width is in terminal cells.
+func (ap *app) compactionBlockString(summary string, w int, final bool) string {
+	if w < 20 {
+		w = 20
+	}
+	title := " compaction "
+	avail := w - len([]rune(title))
+	if avail < 0 {
+		avail = 0
+	}
+	left := avail / 2
+	right := avail - left
+	header := ap.theme.Gradient(strings.Repeat("─", left)) +
+		ap.theme.Bold + ap.theme.Accent + title + reset +
+		ap.theme.Gradient(strings.Repeat("─", right))
+	footer := ap.theme.Gradient(strings.Repeat("─", w))
+
+	body := strings.TrimSpace(summary)
+	if body == "" {
+		body = "…"
+	}
+	var rendered string
+	if final && ap.markdownEnabled() {
+		rendered = strings.TrimRight(ap.ui.MarkdownWidth(body, w), "\n")
+	} else {
+		rendered = body
+	}
+	return header + "\n" + rendered + "\n" + footer
 }
 
 func (ap *app) formatReasoningBlock(text string, secs int, expanded bool, width int, live bool) string {

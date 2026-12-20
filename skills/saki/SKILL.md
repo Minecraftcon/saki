@@ -625,6 +625,17 @@ path logs an `error` event and continues un-compacted; manual reports the
 error. API: none dedicated — frontends can read compaction state from
 `session.json` / `GET /v1/sessions` payloads and trigger turns as usual.
 
+**Streaming & styling:** when the provider supports streaming
+(OpenAI-compatible), the summarizer call streams (`compaction_delta` events)
+and frontends render the block live; non-streaming providers
+(Anthropic/Gemini clients) deliver the final block in one `compaction`
+event. Rendering (TUI): full-width gradient rules with a **centered**
+`compaction` title, summary body rendered as glamour **markdown** on
+completion (raw while streaming), closing full-width rule
+(`tui.compactionBlockString`). The dashed plain-text form
+(`agent.CompactionBlockText`) is what goes into the model's context and
+`active_transcript.md`.
+
 ## 10. Web search & fetch (`web` tool)
 
 Single unified tool on the `web` target, available in **inspect** mode.

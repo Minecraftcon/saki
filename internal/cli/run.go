@@ -29,11 +29,24 @@ func Run(ctx context.Context, opts RunOptions) (string, error) {
 	pendingArgs := map[string]json.RawMessage{}
 	var lastArgs json.RawMessage
 	streamedAssistant := false
+	compactionOpen := false
 
 	reply, err := opts.Agent.Run(ctx, sessionID, opts.Prompt, func(ev agent.Event) {
 		switch ev.Type {
+		case "compaction_delta":
+			if !compactionOpen {
+				fmt.Printf("\n%s%s%s\n", strings.Repeat("-", 20), "compaction", strings.Repeat("-", 27))
+				compactionOpen = true
+			}
+			fmt.Print(ev.Content)
+
 		case "compaction":
-			fmt.Printf("\n%s\n\n", agent.CompactionBlockText(ev.Content))
+			if compactionOpen {
+				fmt.Printf("\n%s\n\n", strings.Repeat("-", 57))
+				compactionOpen = false
+			} else {
+				fmt.Printf("\n%s\n\n", agent.CompactionBlockText(ev.Content))
+			}
 
 		case "compact_noop":
 			fmt.Printf("· %s\n", ev.Content)

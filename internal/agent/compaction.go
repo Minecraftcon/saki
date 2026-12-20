@@ -92,6 +92,16 @@ func (a *Agent) ContextUsage(sess *Session) (used, limit int, ratio float64) {
 	return used, limit, ratio
 }
 
+func providerStreaming(p llm.Provider) bool {
+	_, ok := p.(llm.StreamingProvider)
+	return ok
+}
+
+func providerReasoningStreaming(p llm.Provider) bool {
+	_, ok := p.(llm.ReasoningStreamProvider)
+	return ok
+}
+
 func (a *Agent) providerModelFor(sess *Session) (string, string) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -204,17 +214,42 @@ func (a *Agent) compactLocked(ctx context.Context, sess *Session, onEvent func(E
 	if prov == nil {
 		return false, fmt.Errorf("compaction: no provider configured")
 	}
-	resp, err := prov.Chat(ctx, llm.ChatRequest{
+	// Stream the summary when the provider supports it so UIs can render
+	// the compaction block live; otherwise fall back to a one-shot Chat.
+	sreq := llm.ChatRequest{
 		Model: model,
 		Messages: []llm.Message{
 			{Role: llm.RoleSystem, Content: compactionSystemPrompt},
 			{Role: llm.RoleUser, Content: input.String()},
 		},
-	})
+	}
+	var streamed strings.Builder
+	emitDelta := func(d string) {
+		if d == "" {
+			return
+		}
+		streamed.WriteString(d)
+		if onEvent != nil {
+			onEvent(Event{Type: "compaction_delta", Content: d})
+		}
+	}
+	var resp llm.ChatResponse
+	var err error
+	switch {
+	case providerStreaming(prov):
+		resp, err = prov.(llm.StreamingProvider).ChatStream(ctx, sreq, emitDelta)
+	case providerReasoningStreaming(prov):
+		resp, err = prov.(llm.ReasoningStreamProvider).ChatStreamReasoning(ctx, sreq, emitDelta, func(string) {})
+	default:
+		resp, err = prov.Chat(ctx, sreq)
+	}
 	if err != nil {
 		return false, fmt.Errorf("compaction: %w", err)
 	}
 	summary := strings.TrimSpace(resp.Message.Content)
+	if summary == "" {
+		summary = strings.TrimSpace(streamed.String())
+	}
 	if summary == "" {
 		return false, fmt.Errorf("compaction: model returned an empty summary")
 	}
