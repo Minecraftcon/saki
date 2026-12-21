@@ -8,6 +8,35 @@ import (
 	"testing"
 )
 
+func TestUnsetEnvVars(t *testing.T) {
+	t.Setenv("SAKI_TEST_SET_KEY", "secret")
+	t.Setenv("SAKI_TEST_UNSET_KEY", "")
+
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"plain-key", nil},
+		{"", nil},
+		{"{SAKI_TEST_SET_KEY}", nil},
+		{"{SAKI_TEST_UNSET_KEY}", []string{"SAKI_TEST_UNSET_KEY"}},
+		{"Bearer {SAKI_TEST_UNSET_KEY} and {SAKI_TEST_SET_KEY}", []string{"SAKI_TEST_UNSET_KEY"}},
+		{"{SAKI_TEST_UNSET_KEY}/{SAKI_TEST_UNSET_KEY}", []string{"SAKI_TEST_UNSET_KEY"}},
+		{"{1BAD} {}", nil},
+	}
+	for _, tc := range cases {
+		got := UnsetEnvVars(tc.in)
+		if len(got) != len(tc.want) {
+			t.Fatalf("UnsetEnvVars(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("UnsetEnvVars(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestFetchOpenAIModelsSuccess(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {

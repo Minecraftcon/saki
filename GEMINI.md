@@ -1,2 +1,2 @@
 1. Keep modularizing as you build and always expose anything to customizable params as you add more functionality. 
-2. 
+2. Use opencode with muse ember as a subagent for big or medium edits and changes, you can do small changes yourslef.

@@ -43,7 +43,27 @@ func (s *Server) handlePostReasoning(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	// Hot-apply: the daemon agent picks up the new effort for its
+	// active model without a restart.
+	s.applyModelToAgent(cfg)
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+// applyModelToAgent hot-applies the active model's reasoning effort
+// to the daemon agent. Capabilities (multimodal) and context windows
+// need no setter: the agent re-reads capabilities.json per read_file
+// call and context.json per compaction/usage check, so saving those
+// files is itself the hot-apply.
+func (s *Server) applyModelToAgent(reasoningCfg config.ReasoningConfig) {
+	if s.agent == nil {
+		return
+	}
+	effort, _, enabled := reasoningCfg.Resolve(s.activeProviderName(), s.agent.Model())
+	if enabled && effort != "" {
+		s.agent.SetReasoningEffort(effort)
+	} else {
+		s.agent.SetReasoningEffort("")
+	}
 }
 
 func (s *Server) handleGetCapabilities(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +81,9 @@ func (s *Server) handlePostCapabilities(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	// Hot-apply is implicit: the agent re-reads capabilities.json on
+	// every read_file call (agent.RunWithImages), so the saved
+	// multimodal flag takes effect for the active model immediately.
 	writeJSON(w, http.StatusOK, cfg)
 }
 

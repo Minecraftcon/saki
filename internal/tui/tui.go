@@ -33,7 +33,7 @@ type slashCommand struct {
 }
 
 var commands = []slashCommand{
-	{name: "/models", desc: "switch active model"},
+	{name: "/models", desc: "switch provider & model"},
 	{name: "/provider", desc: "switch LLM provider"},
 	{name: "/reasoning", desc: "configure reasoning controls"},
 	{name: "/vision", desc: "toggle multimodal image support"},
@@ -99,6 +99,11 @@ const (
 	asyncInfo
 	asyncSetModel
 	asyncSwitchProvider
+	asyncSessionGet
+	asyncTasksGet
+	asyncReasoningGet
+	asyncCapabilitiesGet
+	asyncConfigSave // postReasoning/postCapabilities confirmation (saveMsg/err)
 )
 
 type asyncResult struct {
@@ -118,6 +123,21 @@ type asyncResult struct {
 	selModel    string
 	selProvider string
 	count       int
+	// createErr is a createProviderViaServer failure from the
+	// add-provider fetch flow (surfaced, never ignored).
+	createErr error
+	// thenPickModel keeps /provider's two-step flow (switch, then
+	// pick a model); the unified /models picker chooses in one step.
+	thenPickModel bool
+	// registry is the daemon's unified model registry (startup fetch).
+	registry *remoteModelRegistry
+	// remote-mode payloads (session fetch / task polling / config editors)
+	session      *agent.Session
+	usage        *remoteUsage
+	tasks        []target.TaskInfo
+	reasoning    *config.ReasoningConfig
+	capabilities *config.CapabilitiesConfig
+	saveMsg      string // transcript line for asyncConfigSave results
 }
 
 // pendingAddProvider carries the /provider add-new form state across
@@ -172,23 +192,43 @@ type app struct {
 	fetchCancel context.CancelFunc
 	// remote is non-nil in daemon-client mode (--server /
 	// SAKI_SERVER_URL): the TUI only renders; the daemon applies.
-	remote        *remoteAPI
-	cmdLiveBuf    strings.Builder
-	cmdLiveCmd    string
-	cmdLiveActive bool
-	cmdRunning    bool
-	running       bool
-	runCancel     context.CancelFunc
-	toolCount     int
-	lastArgs      []byte
-	pendingArgs   map[string][]byte
-	lastW         int
-	lastH         int
-	statusMsg     string
-	activeGoal    string
-	toolStart     time.Time // when the current tool started executing (for elapsed display); zero = none
-	spinFrame     int
-	spinTick      int
+	remote *remoteAPI
+	// Remote-mode caches, written only on the UI loop (async results
+	// land there): the last fetched session+usage (recompose() /
+	// contextUsage() replay from these instead of the local agent),
+	// the daemon's active model, and polled background tasks
+	// (resolveBackgroundMarkers). remoteSession is invalidated when
+	// a run finishes (the daemon session moved on); sessionFetchGen
+	// drops fetches that started before such an invalidation.
+	remoteSession     *agent.Session
+	remoteUsage       *remoteUsage
+	remoteActiveModel string
+	// modelRegistry caches the daemon's unified per-model registry
+	// (fetched at startup) for capability badges in /models.
+	modelRegistry       map[string]remoteModelRegistryEntry
+	sessionFetchGen     int
+	sessionFetching     bool
+	sessionFetchingGen  int // gen of the in-flight fetch (cleared when it lands)
+	pendingRecompose    bool
+	remoteTasks         []target.TaskInfo
+	remoteTasksAt       time.Time
+	remoteTasksFetching bool
+	cmdLiveBuf          strings.Builder
+	cmdLiveCmd          string
+	cmdLiveActive       bool
+	cmdRunning          bool
+	running             bool
+	runCancel           context.CancelFunc
+	toolCount           int
+	lastArgs            []byte
+	pendingArgs         map[string][]byte
+	lastW               int
+	lastH               int
+	statusMsg           string
+	activeGoal          string
+	toolStart           time.Time // when the current tool started executing (for elapsed display); zero = none
+	spinFrame           int
+	spinTick            int
 
 	buf           []rune
 	draft         []rune
@@ -240,9 +280,12 @@ func Run(ctx context.Context, opts Options) error {
 		opts.Models = config.DefaultModels()
 	}
 	customProviders, _ := config.LoadProviders()
-	activeProvName := config.LoadState().Provider
-	if activeProvName == "" {
-		activeProvName = opts.Agent.ProviderName()
+	activeProvName, activeModel := startupProviderModel(opts.Models, config.LoadState(), opts.Agent.ProviderName(), opts.Agent.Model())
+	if activeModel != "" && opts.Agent.Model() == "" {
+		// Saved provider/model was missing or empty: heal the empty
+		// model ID with the first configured model (direct mode; the
+		// remote cache below is healed from daemon state likewise).
+		opts.Agent.SetModel(activeModel)
 	}
 
 	ap := &app{
@@ -374,6 +417,20 @@ func Run(ctx context.Context, opts Options) error {
 		case <-agentDone:
 			ap.running = false
 			ap.runCancel = nil
+			if ap.remote != nil {
+				// The daemon session changed under the streamed
+				// events; drop the cached copy so the next
+				// recompose() refetches it (gen bump also drops
+				// any in-flight fetch started before this run).
+				ap.remoteSession = nil
+				ap.remoteUsage = nil
+				ap.sessionFetchGen++
+				if ap.pendingRecompose {
+					// A recompose was requested mid-run; fetch the
+					// settled session now and replay from it.
+					ap.startSessionFetch()
+				}
+			}
 			ap.escHint = false
 			ap.streaming = false
 			ap.streamBuf.Reset()
@@ -616,12 +673,13 @@ func (ap *app) drawFingerprint(w, h int, transcript string) string {
 	if ap.cmdLiveActive {
 		_, _ = fh.Write([]byte(ap.cmdLiveBuf.String()))
 	}
-	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t",
+	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t|%t|%#v",
 		ap.theme, w, h, fh.Sum64(), string(ap.buf), ap.sessionID,
 		ap.cursor, ap.histIdx, ap.cmdSel, ap.spinFrame, ap.spinTick,
 		ap.running, ap.ctrlCHint, ap.escHint, ap.expanded,
 		ap.sv.ScrollOffset, ap.sv.SelectionKey(), ap.statusMsg,
-		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.pasting, ap.cmdLiveCmd, ap.fetching)
+		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.pasting, ap.cmdLiveCmd, ap.fetching,
+		ap.remoteTasksFetching, ap.remoteTasks)
 }
 
 func (ap *app) draw() {
@@ -1242,7 +1300,9 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		ap.appendTranscript("\n")
 	case "/reasoning":
 		ap.editReasoning()
-		ap.recompose()
+		if ap.remote == nil {
+			ap.recompose()
+		}
 		ap.sv.Screen.Sync()
 		return false
 	case "/vision":
@@ -1313,6 +1373,12 @@ func (ap *app) startFetchModels(provName, baseURL, apiKey string, add *pendingAd
 	if ap.fetching {
 		return
 	}
+	// Fail loudly on an unexpanded {ENV_VAR} key instead of sending a
+	// literal-placeholder (or empty) bearer token to the endpoint.
+	if missing := config.UnsetEnvVars(apiKey); len(missing) > 0 {
+		ap.appendTranscript(fmt.Sprintf("%serror fetching models: env var %s is not set%s\n\n", dim, missing[0], reset))
+		return
+	}
 	ap.fetchGen++
 	gen := ap.fetchGen
 	ctx, cancel := context.WithTimeout(ap.ctx, 90*time.Second)
@@ -1323,11 +1389,16 @@ func (ap *app) startFetchModels(provName, baseURL, apiKey string, add *pendingAd
 		defer cancel()
 		var fetched []string
 		var err error
+		var createErr error
 		if serverURL != "" {
 			if add != nil {
 				cp := *add
 				cp.base, cp.key = baseURL, apiKey
-				_ = createProviderViaServer(ctx, serverURL, &cp)
+				// Never silently ignore a daemon-side provider
+				// creation failure: carry it to finishAddProvider,
+				// which surfaces the exact error, then continue to
+				// the fetch/manual-entry flow as before.
+				createErr = createProviderViaServer(ctx, serverURL, &cp)
 				fetched, err = fetchModelsViaServer(ctx, serverURL, "", baseURL, apiKey)
 			} else {
 				// Daemon looks the provider up itself (key never
@@ -1338,7 +1409,7 @@ func (ap *app) startFetchModels(provName, baseURL, apiKey string, add *pendingAd
 			fetched, err = config.FetchOpenAIModels(ctx, baseURL, apiKey)
 		}
 		select {
-		case ap.asyncCh <- asyncResult{kind: asyncFetchModels, gen: gen, provName: provName, baseURL: baseURL, fetched: fetched, err: err, add: add}:
+		case ap.asyncCh <- asyncResult{kind: asyncFetchModels, gen: gen, provName: provName, baseURL: baseURL, fetched: fetched, err: err, add: add, createErr: createErr}:
 		case <-ap.ctx.Done():
 		}
 	}()
@@ -1364,6 +1435,11 @@ func (ap *app) startInitialFetch() {
 		}
 		if sessions, err := ap.remote.listSessions(ctx); err == nil {
 			res.sessions = sessions
+		}
+		// Best-effort (last, so it cannot delay the rest): cache the
+		// unified registry for /models badges.
+		if reg, err := ap.remote.getModelRegistry(ctx); err == nil {
+			res.registry = reg
 		}
 		select {
 		case ap.asyncCh <- res:
@@ -1405,6 +1481,108 @@ func (ap *app) startInfoFetch() {
 	}()
 }
 
+// startSessionFetch fetches the current session from the daemon
+// (off-loop) for recompose(); the replay happens in
+// handleAsyncResult when pendingRecompose is set.
+func (ap *app) startSessionFetch() {
+	if ap.remote == nil || ap.sessionFetching {
+		return
+	}
+	ap.sessionFetching = true
+	ap.sessionFetchGen++
+	gen := ap.sessionFetchGen
+	ap.sessionFetchingGen = gen
+	sid := ap.sessionID
+	go func() {
+		ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+		defer cancel()
+		res, err := ap.remote.getSession(ctx, sid)
+		out := asyncResult{kind: asyncSessionGet, gen: gen, err: err}
+		if res != nil {
+			out.session = res.Session
+			usage := res.Usage
+			out.usage = &usage
+		}
+		select {
+		case ap.asyncCh <- out:
+		case <-ap.ctx.Done():
+		}
+	}()
+}
+
+// ensureRemoteTasksFetch polls background tasks from the daemon at
+// most once a second (and only while a draw actually needs them —
+// see resolveBackgroundMarkers). Results land via asyncTasksGet.
+func (ap *app) ensureRemoteTasksFetch() {
+	if ap.remote == nil || ap.remoteTasksFetching {
+		return
+	}
+	if !ap.remoteTasksAt.IsZero() && time.Since(ap.remoteTasksAt) < time.Second {
+		return
+	}
+	ap.remoteTasksFetching = true
+	go func() {
+		ctx, cancel := context.WithTimeout(ap.ctx, 10*time.Second)
+		defer cancel()
+		tasks, err := ap.remote.getTasks(ctx)
+		select {
+		case ap.asyncCh <- asyncResult{kind: asyncTasksGet, tasks: tasks, err: err}:
+		case <-ap.ctx.Done():
+		}
+	}()
+}
+
+// activeModelName is the model the config editors should target:
+// the daemon's active model in remote mode, the local agent's else.
+func (ap *app) activeModelName() string {
+	if ap.remote != nil && ap.remoteActiveModel != "" {
+		return ap.remoteActiveModel
+	}
+	return ap.opts.Agent.Model()
+}
+
+// startupProviderModel resolves the provider/model to start with.
+// The saved state (state.json) wins, then the agent's env-derived
+// provider/model; if that still leaves an empty model ID (saved
+// provider/model missing or empty), it falls back to the first
+// configured model — the resolved provider's first entry, else the
+// first entry of the first provider (sorted) that has any.
+func startupProviderModel(models config.ModelsConfig, saved config.State, agentProvider, agentModel string) (string, string) {
+	prov := strings.TrimSpace(saved.Provider)
+	if prov == "" {
+		prov = strings.TrimSpace(agentProvider)
+	}
+	model := strings.TrimSpace(saved.Model)
+	if model == "" {
+		model = strings.TrimSpace(agentModel)
+	}
+	if model != "" {
+		return prov, model
+	}
+	firstOf := func(p string) string {
+		for _, m := range models[p] {
+			if m = strings.TrimSpace(m); m != "" {
+				return m
+			}
+		}
+		return ""
+	}
+	if m := firstOf(prov); m != "" {
+		return prov, m
+	}
+	names := make([]string, 0, len(models))
+	for p := range models {
+		names = append(names, p)
+	}
+	sort.Strings(names)
+	for _, p := range names {
+		if m := firstOf(p); m != "" {
+			return p, m
+		}
+	}
+	return prov, ""
+}
+
 func (ap *app) handleAsyncResult(res asyncResult) {
 	if res.kind == asyncFetchModels && res.gen != ap.fetchGen {
 		return // cancelled via Esc (or superseded)
@@ -1423,11 +1601,21 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 			return
 		}
 		if res.err != nil {
-			ap.appendTranscript(fmt.Sprintf("%serror fetching models from %s: %v%s\n\n", dim, res.baseURL, res.err, reset))
+			// Exact cause (HTTP status/body, timeout, ...) is in
+			// res.err; then offer the manual comma-separated entry
+			// instead of dead-ending on the failure.
+			ap.appendTranscript(fmt.Sprintf("%serror fetching models from %s: %v%s\n", dim, res.baseURL, res.err, reset))
+			ap.applyManualModels(res.provName)
 			return
 		}
 		ap.applyFetchedModels(res.provName, res.baseURL, res.fetched)
 	case asyncInitialState:
+		if res.registry != nil {
+			ap.modelRegistry = make(map[string]remoteModelRegistryEntry, len(res.registry.Models))
+			for _, e := range res.registry.Models {
+				ap.modelRegistry[e.Model] = e
+			}
+		}
 		if res.err != nil && res.modelsState == nil {
 			ap.appendTranscript(fmt.Sprintf("%sdaemon unreachable at %s: %v (using local cache)%s\n\n", dim, ap.opts.ServerURL, res.err, reset))
 			return
@@ -1439,6 +1627,16 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 			if res.modelsState.Active != "" {
 				ap.activeProvName = res.modelsState.Active
 			}
+			if res.modelsState.Model != "" {
+				ap.remoteActiveModel = res.modelsState.Model
+			}
+			if ap.remoteActiveModel == "" {
+				// Daemon reported no active model: fall back to the
+				// first configured model instead of leaving it empty.
+				if _, m := startupProviderModel(ap.opts.Models, config.State{Provider: ap.activeProvName}, "", ""); m != "" {
+					ap.remoteActiveModel = m
+				}
+			}
 		}
 		for k, v := range res.settings {
 			ap.settingsVals[k] = v
@@ -1449,6 +1647,7 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 			for _, sess := range res.sessions {
 				if sess.ID == ap.opts.SessionID || strings.HasPrefix(sess.ID, ap.opts.SessionID) {
 					ap.sessionID = sess.ID
+					ap.remoteSession = sess
 					ap.transcript.Reset()
 					ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, sess.ID, reset))
 					ap.replaySession(sess)
@@ -1480,6 +1679,9 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 			ap.appendTranscript(fmt.Sprintf("%serror setting model: %v%s\n\n", dim, res.err, reset))
 			return
 		}
+		if res.selModel != "" {
+			ap.remoteActiveModel = res.selModel
+		}
 		if res.count > 0 {
 			ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, res.count, res.selModel, reset))
 		} else {
@@ -1491,11 +1693,81 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 			return
 		}
 		ap.activeProvName = res.selProvider
-		ap.appendTranscript(fmt.Sprintf("%sprovider -> %s%s\n", dim, res.selProvider, reset))
-		if models := ap.opts.Models[res.selProvider]; len(models) > 0 {
-			if mIdx := components.TcellPickOne(ap.sv.Screen, "Select model for "+res.selProvider, models); mIdx >= 0 {
-				ap.remoteSetModel(models[mIdx], 0)
+		if res.selModel != "" {
+			ap.remoteActiveModel = res.selModel
+			ap.appendTranscript(fmt.Sprintf("%sprovider -> %s; model -> %s%s\n\n", dim, res.selProvider, res.selModel, reset))
+		} else {
+			ap.appendTranscript(fmt.Sprintf("%sprovider -> %s%s\n", dim, res.selProvider, reset))
+		}
+		// /provider keeps its two-step flow; the unified /models
+		// picker already chose provider+model in one step.
+		if res.thenPickModel {
+			if models := ap.opts.Models[res.selProvider]; len(models) > 0 {
+				if mIdx := components.TcellPickOne(ap.sv.Screen, "Select model for "+res.selProvider, models); mIdx >= 0 {
+					ap.remoteSetModel(models[mIdx], 0)
+				}
 			}
+		}
+	case asyncSessionGet:
+		if res.gen == ap.sessionFetchingGen {
+			ap.sessionFetching = false
+			ap.sessionFetchingGen = 0
+		}
+		if res.gen != ap.sessionFetchGen {
+			return // superseded/invalidated by a finished run
+		}
+		if res.err != nil {
+			// A brand-new TUI session does not exist on the daemon
+			// until its first chat/compact: that is not an error
+			// worth a transcript line (mirrors the local no-op).
+			if ap.pendingRecompose && !strings.Contains(res.err.Error(), "session not found") {
+				ap.appendTranscript(fmt.Sprintf("%serror fetching session: %v%s\n\n", dim, res.err, reset))
+			}
+			ap.pendingRecompose = false
+			return
+		}
+		if res.session != nil {
+			ap.remoteSession = res.session
+			if ap.remoteSession.ID == ap.sessionID {
+				ap.remoteUsage = res.usage
+			}
+		}
+		if ap.pendingRecompose {
+			ap.pendingRecompose = false
+			if ap.remoteSession != nil && ap.remoteSession.ID == ap.sessionID && len(ap.remoteSession.Messages) > 1 {
+				ap.transcript.Reset()
+				ap.replaySession(ap.remoteSession)
+			}
+		}
+	case asyncTasksGet:
+		ap.remoteTasksFetching = false
+		ap.remoteTasksAt = time.Now() // throttle retries as well as polls
+		if res.err == nil {
+			ap.remoteTasks = res.tasks
+		}
+	case asyncReasoningGet:
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror loading reasoning config: %v%s\n\n", dim, res.err, reset))
+			return
+		}
+		if res.reasoning != nil {
+			ap.buildReasoningMenu(*res.reasoning)
+		}
+	case asyncCapabilitiesGet:
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror loading capabilities config: %v%s\n\n", dim, res.err, reset))
+			return
+		}
+		if res.capabilities != nil {
+			ap.buildVisionMenu(*res.capabilities)
+		}
+	case asyncConfigSave:
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror saving config: %v%s\n\n", dim, res.err, reset))
+			return
+		}
+		if res.saveMsg != "" {
+			ap.appendTranscript(res.saveMsg)
 		}
 	}
 }
@@ -1538,6 +1810,10 @@ func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 		resumed := sessions[idx]
 		if ap.remote == nil {
 			ap.opts.Agent.LoadSession(resumed)
+		} else {
+			// Seed the recompose() cache with the list payload.
+			ap.remoteSession = resumed
+			ap.remoteUsage = nil
 		}
 		ap.sessionID = resumed.ID
 		ap.transcript.Reset()
@@ -1547,43 +1823,95 @@ func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 	ap.sv.Screen.Sync()
 }
 
-// applyFetchedModels is the continuation of /models -> Manage/fetch:
-// multi-select from the fetched list and persist the choice.
+// parseCommaSeparatedModels parses a manual "a, b, c" model entry:
+// trims whitespace, drops empties, de-duplicates preserving order.
+func parseCommaSeparatedModels(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range strings.Split(raw, ",") {
+		if m = strings.TrimSpace(m); m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// promptManualModels asks for a comma-separated model list (the
+// fallback when fetching fails or returns nothing). Returns nil on
+// cancel/no screen.
+func (ap *app) promptManualModels(title string) []string {
+	if ap.sv == nil || ap.sv.Screen == nil {
+		return nil
+	}
+	raw, ok := components.TcellField(ap.sv.Screen, title, "Models (comma-separated): ", "")
+	if !ok {
+		return nil
+	}
+	return parseCommaSeparatedModels(raw)
+}
+
+// applyManualModels is the manual-entry fallback for a failed fetch:
+// prompt for models (all pre-checked) and persist the choice.
+func (ap *app) applyManualModels(provName string) {
+	manual := ap.promptManualModels(provName + " (fetch failed — enter models manually)")
+	if len(manual) > 0 {
+		ap.pickAndPersistModels(provName, manual, true)
+	}
+}
+
+// applyFetchedModels is the continuation of /models -> Fetch / manage:
+// multi-select from the fetched list and persist the choice. An empty
+// fetch result falls back to manual entry.
 func (ap *app) applyFetchedModels(provName, baseURL string, fetched []string) {
 	if len(fetched) == 0 {
-		ap.appendTranscript(fmt.Sprintf("%sno models returned by %s%s\n\n", dim, baseURL, reset))
+		ap.appendTranscript(fmt.Sprintf("%sno models returned by %s%s\n", dim, baseURL, reset))
+		ap.applyManualModels(provName)
 		return
 	}
-	a := ap.opts.Agent
-	models := ap.opts.Models[provName]
-	pre := make(map[string]bool, len(models))
-	for _, m := range models {
-		pre[m] = true
-	}
-	picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, pre)
-	if len(picked) > 0 {
-		ap.opts.Models[provName] = picked
-		if ap.remote != nil {
-			// Daemon persists the list and activates the model.
-			go func(models map[string][]string, model string, count int) {
-				ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
-				defer cancel()
-				err := ap.remote.setModelsList(ctx, models)
-				if err == nil {
-					err = ap.remote.setModel(ctx, model)
-				}
-				select {
-				case ap.asyncCh <- asyncResult{kind: asyncSetModel, selModel: model, count: count, err: err}:
-				case <-ap.ctx.Done():
-				}
-			}(ap.opts.Models, picked[0], len(picked))
-			return
+	ap.pickAndPersistModels(provName, fetched, false)
+}
+
+// pickAndPersistModels multi-selects from candidates (pre-checking the
+// existing configured models, or all candidates for manual entry) and
+// persists the picked list, activating its first entry.
+func (ap *app) pickAndPersistModels(provName string, candidates []string, preselectAll bool) {
+	pre := make(map[string]bool)
+	if preselectAll {
+		for _, m := range candidates {
+			pre[m] = true
 		}
-		_ = config.SaveModels(ap.opts.Models)
-		a.SetModel(picked[0])
-		_ = config.SaveState(config.State{Provider: provName, Model: picked[0]})
-		ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, len(picked), picked[0], reset))
+	} else {
+		for _, m := range ap.opts.Models[provName] {
+			pre[m] = true
+		}
 	}
+	picked := components.TcellPickMany(ap.sv.Screen, "Select models", candidates, pre)
+	if len(picked) == 0 {
+		return
+	}
+	ap.opts.Models[provName] = picked
+	if ap.remote != nil {
+		// Daemon persists the list and activates the model.
+		go func(models map[string][]string, model string, count int) {
+			ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+			defer cancel()
+			err := ap.remote.setModelsList(ctx, models)
+			if err == nil {
+				err = ap.remote.setModel(ctx, model)
+			}
+			select {
+			case ap.asyncCh <- asyncResult{kind: asyncSetModel, selModel: model, count: count, err: err}:
+			case <-ap.ctx.Done():
+			}
+		}(ap.opts.Models, picked[0], len(picked))
+		return
+	}
+	_ = config.SaveModels(ap.opts.Models)
+	ap.opts.Agent.SetModel(picked[0])
+	_ = config.SaveState(config.State{Provider: provName, Model: picked[0]})
+	ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, len(picked), picked[0], reset))
 }
 
 // finishAddProvider is the continuation of /provider -> + Add new
@@ -1591,6 +1919,9 @@ func (ap *app) applyFetchedModels(provName, baseURL string, fetched []string) {
 func (ap *app) finishAddProvider(res asyncResult) {
 	add := res.add
 	fetched := res.fetched
+	if res.createErr != nil {
+		ap.appendTranscript(fmt.Sprintf("%serror creating provider %s: %v%s\n", dim, add.name, res.createErr, reset))
+	}
 	if res.err != nil || len(fetched) == 0 {
 		// Surface WHY auto-fetch failed (previously silent: the user
 		// just landed on a manual-entry prompt with no explanation).
@@ -1599,14 +1930,7 @@ func (ap *app) finishAddProvider(res asyncResult) {
 		} else {
 			ap.appendTranscript(fmt.Sprintf("%sno models returned by %s%s\n", dim, add.base, reset))
 		}
-		raw, ok := components.TcellField(ap.sv.Screen, add.name+" (fetch failed — enter models manually)", "Models (comma-separated): ", "")
-		if ok {
-			for _, m := range strings.Split(raw, ",") {
-				if m = strings.TrimSpace(m); m != "" {
-					fetched = append(fetched, m)
-				}
-			}
-		}
+		fetched = append(fetched, ap.promptManualModels(add.name+" (fetch failed — enter models manually)")...)
 	} else if picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, nil); len(picked) > 0 {
 		fetched = picked
 	}
@@ -1617,44 +1941,188 @@ func (ap *app) finishAddProvider(res asyncResult) {
 	ap.activateProvider(add.name, add.contextTokens)
 }
 
-func (ap *app) pickModel() {
-	a := ap.opts.Agent
-	provName := ap.activeProvName
-	models := ap.opts.Models[provName]
-	_, isCustom := ap.customProviders[provName]
-	if len(models) == 0 && !isCustom {
-		ap.appendTranscript(fmt.Sprintf("%sno models configured for %s%s\n\n", dim, provName, reset))
-		return
+// modelBadges returns compact capability badges for one model row.
+// A cached/fetched registry entry (remote mode) is authoritative;
+// otherwise only explicit local overrides are badged: [vl] when
+// capabilities.json marks the model multimodal, [reason:<effort>]
+// when a reasoning rule is enabled with an effort, and the resolved
+// context size ([128k]) when context.json sets one (model, else
+// provider, else default).
+func modelBadges(provider, model string, reg *remoteModelRegistryEntry, caps config.CapabilitiesConfig, reasoning config.ReasoningConfig, ctxCfg config.ContextConfig) []string {
+	var badges []string
+	if reg != nil {
+		if reg.Multimodal {
+			badges = append(badges, "vl")
+		}
+		if reg.Reasoning.Enabled && reg.Reasoning.Effort != "" {
+			badges = append(badges, "reason:"+reg.Reasoning.Effort)
+		}
+		if reg.ContextTokens > 0 {
+			badges = append(badges, formatTokenCount(reg.ContextTokens))
+		}
+		return badges
 	}
-	if isCustom {
-		menu := append([]string{"+ Manage / fetch models"}, models...)
-		idx := components.TcellPickOne(ap.sv.Screen, "Select model ("+provName+")", menu)
-		if idx == 0 {
-			cp := ap.customProviders[provName]
-			// Async: the fetch runs off-loop (via the daemon when
-			// ServerURL is set); applyFetchedModels continues here.
-			ap.startFetchModels(provName, config.ExpandEnvVars(cp.BaseURL), config.ExpandEnvVars(cp.APIKey), nil)
-			return
-		} else if idx > 0 {
-			if ap.remote != nil {
-				ap.remoteSetModel(models[idx-1], 0)
-				return
+	if cap, ok := caps.Models[model]; ok && cap.Multimodal {
+		badges = append(badges, "vl")
+	}
+	if effort, _, enabled := reasoning.Resolve(provider, model); enabled && effort != "" {
+		badges = append(badges, "reason:"+effort)
+	}
+	ctxTokens := 0
+	if mc, ok := ctxCfg.Models[model]; ok && mc.Context > 0 {
+		ctxTokens = mc.Context
+	} else if v, ok := ctxCfg.Providers[provider]; ok && v > 0 {
+		ctxTokens = v
+	} else if ctxCfg.DefaultContext > 0 {
+		ctxTokens = ctxCfg.DefaultContext
+	}
+	if ctxTokens > 0 {
+		badges = append(badges, formatTokenCount(ctxTokens))
+	}
+	return badges
+}
+
+// buildModelPickerEntries is the pure core of the unified /models
+// picker: configured models grouped by provider (active provider
+// first, the rest sorted), capability badges on each row, a fetch /
+// manage action per custom provider, and "+ Add provider..." last.
+func buildModelPickerEntries(models config.ModelsConfig, custom map[string]config.CustomProvider, activeProv, activeModel string, registry map[string]remoteModelRegistryEntry, caps config.CapabilitiesConfig, reasoning config.ReasoningConfig, ctxCfg config.ContextConfig) []components.ModelPickerEntry {
+	provSet := map[string]bool{activeProv: true}
+	for p := range models {
+		provSet[p] = true
+	}
+	for p := range custom {
+		provSet[p] = true
+	}
+	providers := make([]string, 0, len(provSet))
+	for p := range provSet {
+		if p != "" {
+			providers = append(providers, p)
+		}
+	}
+	sort.Strings(providers)
+	// Active provider first, the rest stay sorted.
+	for i, p := range providers {
+		if p == activeProv && i > 0 {
+			providers = append([]string{activeProv}, append(providers[:i], providers[i+1:]...)...)
+			break
+		}
+	}
+
+	var entries []components.ModelPickerEntry
+	for _, prov := range providers {
+		entries = append(entries, components.ModelPickerEntry{Provider: prov, Label: prov, Header: true})
+		if _, isCustom := custom[prov]; isCustom {
+			entries = append(entries, components.ModelPickerEntry{Provider: prov, Label: "Fetch / manage models…", FetchModels: true})
+		}
+		for _, model := range models[prov] {
+			model = strings.TrimSpace(model)
+			if model == "" {
+				continue
 			}
-			a.SetModel(models[idx-1])
-			_ = config.SaveState(config.State{Provider: provName, Model: models[idx-1]})
-			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[idx-1], reset))
+			var reg *remoteModelRegistryEntry
+			if e, ok := registry[model]; ok {
+				reg = &e
+			}
+			label := model
+			if badges := modelBadges(prov, model, reg, caps, reasoning, ctxCfg); len(badges) > 0 {
+				label += " [" + strings.Join(badges, "] [") + "]"
+			}
+			entries = append(entries, components.ModelPickerEntry{
+				Provider: prov,
+				Model:    model,
+				Label:    label,
+				Active:   prov == activeProv && model == activeModel,
+			})
 		}
+	}
+	entries = append(entries, components.ModelPickerEntry{Label: "+ Add provider...", AddProvider: true})
+	return entries
+}
+
+// buildModelPickerEntries loads the local capability configs and
+// builds the unified picker entries for this app (cached daemon
+// registry preferred for badges when present).
+func (ap *app) buildModelPickerEntries() []components.ModelPickerEntry {
+	caps, _ := config.LoadCapabilities()
+	reasoningCfg, _ := config.LoadReasoningConfig()
+	ctxCfg, _ := config.LoadContextConfig()
+	return buildModelPickerEntries(ap.opts.Models, ap.customProviders, ap.activeProvName, ap.activeModelName(), ap.modelRegistry, caps, reasoningCfg, ctxCfg)
+}
+
+// buildProvider constructs the LLM provider for a configured name
+// (custom providers from providers.json, builtins via the registry),
+// failing loudly on an unexpanded {ENV_VAR} API key.
+func (ap *app) buildProvider(name string) (llm.Provider, error) {
+	if cp, ok := ap.customProviders[name]; ok {
+		if missing := config.UnsetEnvVars(cp.APIKey); len(missing) > 0 {
+			return nil, fmt.Errorf("env var %s is not set", missing[0])
+		}
+		rk, rb := config.ExpandEnvVars(cp.APIKey), config.ExpandEnvVars(cp.BaseURL)
+		if cp.Kind == "anthropic" {
+			return llm.NewAnthropicProvider(rk, rb), nil
+		}
+		return llm.NewOpenAIProvider(rk, rb), nil
+	}
+	return llm.NewProvider(name, os.Getenv("SAKI_API_KEY"), ap.opts.BaseURL)
+}
+
+// switchToModel activates provider+model in one step: via the daemon
+// (ap.remote.switchProvider, which persists state.json daemon-side)
+// in remote mode, or locally (SetProvider/SetModel + SaveState).
+func (ap *app) switchToModel(provider, model string) {
+	if strings.TrimSpace(provider) == "" || strings.TrimSpace(model) == "" {
+		ap.appendTranscript(fmt.Sprintf("%serror: no provider/model to switch to%s\n\n", dim, reset))
 		return
 	}
-	idx := components.TcellPickOne(ap.sv.Screen, "Select model ("+provName+")", models)
-	if idx >= 0 {
-		if ap.remote != nil {
-			ap.remoteSetModel(models[idx], 0)
-			return
-		}
-		a.SetModel(models[idx])
-		_ = config.SaveState(config.State{Provider: provName, Model: models[idx]})
-		ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[idx], reset))
+	if ap.remote != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+			defer cancel()
+			err := ap.remote.switchProvider(ctx, provider, model)
+			select {
+			case ap.asyncCh <- asyncResult{kind: asyncSwitchProvider, selProvider: provider, selModel: model, err: err}:
+			case <-ap.ctx.Done():
+			}
+		}()
+		return
+	}
+	newProv, err := ap.buildProvider(provider)
+	if err != nil {
+		ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, err, reset))
+		return
+	}
+	ap.opts.Agent.SetProvider(newProv, model)
+	ap.activeProvName = provider
+	if serr := config.SaveState(config.State{Provider: provider, Model: model}); serr != nil {
+		ap.appendTranscript(fmt.Sprintf("%swarning: saving state: %v%s\n", dim, serr, reset))
+	}
+	ap.appendTranscript(fmt.Sprintf("%sprovider -> %s; model -> %s%s\n\n", dim, provider, model, reset))
+}
+
+// pickModel is the unified /models picker: every configured model,
+// grouped by provider (active marked *, capability badges shown),
+// switching provider+model in one step, with "+ Add provider..." at
+// the bottom (the /provider flow remains available too).
+func (ap *app) pickModel() {
+	entries := ap.buildModelPickerEntries()
+	idx := components.TcellPickModel(ap.sv.Screen, "Select model", entries)
+	if idx < 0 || idx >= len(entries) {
+		return
+	}
+	e := entries[idx]
+	switch {
+	case e.AddProvider:
+		ap.pickProviderAddNew()
+	case e.FetchModels:
+		cp := ap.customProviders[e.Provider]
+		// Async: the fetch runs off-loop (via the daemon when
+		// ServerURL is set); applyFetchedModels continues here.
+		ap.startFetchModels(e.Provider, config.ExpandEnvVars(cp.BaseURL), config.ExpandEnvVars(cp.APIKey), nil)
+	case e.Header:
+		// Picker never returns headers; defensive no-op.
+	default:
+		ap.switchToModel(e.Provider, e.Model)
 	}
 }
 
@@ -1669,99 +2137,155 @@ func (ap *app) pickProvider() {
 		}
 	}
 	sort.Strings(providers)
-	menu := append([]string{"+ Add new"}, providers...)
-	idx := components.TcellPickOne(ap.sv.Screen, "Select provider", menu)
+	menu := append(append([]string(nil), providers...), "+ Add new")
+	idx, action := components.TcellPickProvider(ap.sv.Screen, "Select provider", menu, ap.activeProvName)
 	if idx < 0 {
 		return
 	}
+	if idx == len(providers) {
+		ap.pickProviderAddNew()
+		return
+	}
+	chosen := providers[idx]
+	if action == "edit" {
+		if _, ok := ap.customProviders[chosen]; ok {
+			ap.pickProviderEdit(chosen)
+			return
+		}
+	}
+	ap.activateProvider(chosen, 0)
+}
 
-	var chosenProv string
-	contextTokens := 0 // set only on the add-new path (context asked at setup)
-	if idx == 0 {
-		catalogLabels := make([]string, 0, len(config.ProviderCatalog)+1)
-		catalogLabels = append(catalogLabels, "+ Custom (manual)")
-		for _, p := range config.ProviderCatalog {
-			catalogLabels = append(catalogLabels, fmt.Sprintf("%-34s [%s]", p.Name, p.Kind))
+// pickProviderAddNew runs the "+ Add new provider" flow: the
+// single-screen provider form (components.TcellProviderForm), shared
+// by /provider and the /models picker's trailing "+ Add provider..."
+// entry. This replaces the old sequential multi-popup wizard (one
+// TcellField per attribute, plus a catalog picker before it); catalog
+// presets can still be typed into the blank form by hand. Field
+// validation (non-empty Name/Base URL, unset {ENV_VAR} API keys,
+// context-window parsing) happens inline in the form; saving then
+// continues into the same async create/fetch flow as before.
+func (ap *app) pickProviderAddNew() {
+	ap.showProviderForm("Add provider", components.ProviderFormValues{Kind: "openai"}, "")
+}
+
+// pickProviderEdit opens the same single-screen form prefilled with an
+// existing custom provider's settings (from /provider's
+// "Edit provider: …" entries). Saving it runs the same
+// create/fetch/activate flow as adding a new provider; renaming the
+// provider in the form drops the old custom-provider entry.
+func (ap *app) pickProviderEdit(name string) {
+	cp, ok := ap.customProviders[name]
+	if !ok {
+		return
+	}
+	initial := components.ProviderFormValues{
+		Name:    cp.Name,
+		Kind:    cp.Kind,
+		BaseURL: cp.BaseURL,
+		APIKey:  cp.APIKey,
+	}
+	// Pre-fill a previously configured context window (the form
+	// renders ContextTokens when ContextWindow text is empty).
+	if cfg, _ := config.LoadContextConfig(); cfg.Providers != nil {
+		if tokens, ok := cfg.Providers[name]; ok {
+			initial.ContextTokens = tokens
 		}
-		pIdx := components.TcellPickOne(ap.sv.Screen, "Add provider", catalogLabels)
-		if pIdx < 0 {
-			return
-		}
-		var name, base, kind string
-		if pIdx == 0 {
-			var ok bool
-			name, ok = components.TcellField(ap.sv.Screen, "New provider", "Name     : ", "")
-			if !ok {
-				return
-			}
-			base, ok = components.TcellField(ap.sv.Screen, "New provider", "API Base : ", "")
-			if !ok {
-				return
-			}
-			k, ok := components.TcellField(ap.sv.Screen, "New provider", "Kind (openai/anthropic): ", "openai")
-			if !ok {
-				return
-			}
-			kind = strings.TrimSpace(k)
-			if kind == "" {
-				kind = "openai"
-			}
-		} else {
-			preset := config.ProviderCatalog[pIdx-1]
-			name, base, kind = preset.Name, preset.BaseURL, preset.Kind
-		}
-		keyHint := "{OPENAI_API_KEY}"
-		if kind == "anthropic" {
-			keyHint = "{ANTHROPIC_API_KEY}"
-		} else if strings.Contains(strings.ToLower(name), "gemini") {
-			keyHint = "{GEMINI_API_KEY}"
-		}
-		key, ok := components.TcellField(ap.sv.Screen, name, "API Key  : ", keyHint)
+	}
+	ap.showProviderForm("Edit provider", initial, name)
+}
+
+// showProviderForm drives the provider form and, on a valid submit,
+// persists the provider (providers.json + per-provider context) and
+// kicks off the existing asynchronous create/fetch flow
+// (startFetchModels -> finishAddProvider, which handles both the
+// daemon/ap.remote path and the direct in-process fallback). A
+// persistence failure re-opens the form with the error shown inline;
+// Esc/Cancel saves nothing. editName is the original provider name
+// when editing ("" when adding).
+func (ap *app) showProviderForm(title string, initial components.ProviderFormValues, editName string) {
+	if ap.sv == nil || ap.sv.Screen == nil {
+		return
+	}
+	values := initial
+	var saveErr string
+	for {
+		v, ok := components.TcellProviderFormWithTitle(ap.sv.Screen, title, values, saveErr)
 		if !ok {
-			return
+			return // cancelled: nothing saved, no fetch started
 		}
-		name, base, key = strings.TrimSpace(name), strings.TrimSpace(base), strings.TrimSpace(key)
+		name, base, key := strings.TrimSpace(v.Name), strings.TrimSpace(v.BaseURL), strings.TrimSpace(v.APIKey)
+		kind := strings.ToLower(strings.TrimSpace(v.Kind))
+		if kind == "" {
+			kind = "openai"
+		}
+		contextTokens := v.ContextTokens
+		// Editing a provider whose existing context window is
+		// unknown (cannot happen for a locally configured one,
+		// but can in ap.remote mode where context.json lives on
+		// the daemon): leaving the field blank must not clobber
+		// the stored entry with the 65K new-provider default.
+		if editName != "" && strings.TrimSpace(v.ContextWindow) == "" && initial.ContextTokens == 0 {
+			contextTokens = 0
+		}
+		// Defensive re-validation (the form already validates
+		// inline): never save — or fetch with — an unset
+		// {ENV_VAR} placeholder as a literal bearer token.
 		if name == "" || base == "" {
-			return
+			saveErr = "Name and Base URL are required"
+			values = v
+			continue
+		}
+		if missing := config.UnsetEnvVars(key); len(missing) > 0 {
+			saveErr = fmt.Sprintf("env var %s is not set", missing[0])
+			values = v
+			continue
+		}
+		if ap.customProviders == nil {
+			ap.customProviders = map[string]config.CustomProvider{}
+		}
+		prev, hadPrev := ap.customProviders[name]
+		var prevEdited config.CustomProvider
+		var hadEdited bool
+		if editName != "" && editName != name {
+			prevEdited, hadEdited = ap.customProviders[editName]
+			delete(ap.customProviders, editName)
 		}
 		ap.customProviders[name] = config.CustomProvider{Name: name, Kind: kind, BaseURL: base, APIKey: key}
-		_ = config.SaveProviders(ap.customProviders)
-
-		// Ask for the context window (drives auto-compaction at 85%).
-		// Accepts 128K / 1M / 128000; Enter = 65K default; Esc skips
-		// (no per-provider entry, falls back to global defaults).
-		ctxTitle := name
-		for {
-			v, ok := components.TcellField(ap.sv.Screen, ctxTitle, "Context window (Enter = 65K): ", "128K / 1M / 128000")
-			if !ok {
-				break
-			}
-			v = strings.TrimSpace(v)
-			if v == "" {
-				contextTokens = config.DefaultContextTokens
-				break
-			}
-			if n, perr := config.ParseContextSize(v); perr == nil {
-				contextTokens = n
-				break
+		if err := config.SaveProviders(ap.customProviders); err != nil {
+			// Roll the in-memory map back to match disk, then
+			// re-show the form with the failure inline.
+			if hadPrev {
+				ap.customProviders[name] = prev
 			} else {
-				ctxTitle = name + " — invalid size, try again"
+				delete(ap.customProviders, name)
 			}
+			if editName != "" && editName != name && hadEdited {
+				ap.customProviders[editName] = prevEdited
+			}
+			saveErr = fmt.Sprintf("error saving provider %s: %v", name, err)
+			ap.appendTranscript(fmt.Sprintf("%serror saving provider %s: %v%s\n\n", dim, name, err, reset))
+			values = v
+			continue
 		}
 		if contextTokens > 0 {
-			_ = config.SetProviderContext(name, contextTokens)
+			if err := config.SetProviderContext(name, contextTokens); err != nil {
+				saveErr = fmt.Sprintf("error saving context window for %s: %v", name, err)
+				ap.appendTranscript(fmt.Sprintf("%serror saving context window for %s: %v%s\n\n", dim, name, err, reset))
+				values = v
+				continue
+			}
 		}
 
 		// Fetch models off the UI thread; finishAddProvider
-		// continues this flow when the result arrives.
+		// continues this flow when the result arrives (daemon
+		// create+fetch when ServerURL/ap.remote is set, direct
+		// fetch otherwise), surfacing create/fetch failures in
+		// the transcript with the manual-entry fallback.
 		ap.startFetchModels(name, config.ExpandEnvVars(base), config.ExpandEnvVars(key),
 			&pendingAddProvider{name: name, kind: kind, base: base, key: key, contextTokens: contextTokens})
 		return
-	} else {
-		chosenProv = providers[idx-1]
 	}
-
-	ap.activateProvider(chosenProv, contextTokens)
 }
 
 // activateProvider switches the agent to the chosen provider/model
@@ -1784,29 +2308,17 @@ func (ap *app) activateProvider(chosenProv string, contextTokens int) {
 			defer cancel()
 			err := ap.remote.switchProvider(ctx, chosenProv, def)
 			select {
-			case ap.asyncCh <- asyncResult{kind: asyncSwitchProvider, selProvider: chosenProv, selModel: def, err: err}:
+			case ap.asyncCh <- asyncResult{kind: asyncSwitchProvider, selProvider: chosenProv, selModel: def, err: err, thenPickModel: true}:
 			case <-ap.ctx.Done():
 			}
 		}()
 		return
 	}
 	a := ap.opts.Agent
-	var newProv llm.Provider
-	var err error
-	if cp, ok := ap.customProviders[chosenProv]; ok {
-		rk, rb := config.ExpandEnvVars(cp.APIKey), config.ExpandEnvVars(cp.BaseURL)
-		if cp.Kind == "anthropic" {
-			newProv = llm.NewAnthropicProvider(rk, rb)
-		} else {
-			newProv = llm.NewOpenAIProvider(rk, rb)
-		}
-	} else {
-		apiKey := os.Getenv("SAKI_API_KEY")
-		newProv, err = llm.NewProvider(chosenProv, apiKey, ap.opts.BaseURL)
-		if err != nil {
-			ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, err, reset))
-			return
-		}
+	newProv, err := ap.buildProvider(chosenProv)
+	if err != nil {
+		ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, err, reset))
+		return
 	}
 	models := ap.opts.Models[chosenProv]
 	defaultModel := ""
@@ -1861,6 +2373,31 @@ func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- e
 		ap.appendTranscript(fmt.Sprintf("%scompaction unavailable while a run is active — auto-compaction triggers at 85%% of context%s\n\n", dim, reset))
 		return
 	}
+	if ap.remote != nil {
+		// Daemon-client mode: agent.Compact runs on the daemon;
+		// its streamed events arrive through compactSession and
+		// the usual agentEvents/agentDone plumbing.
+		ap.running = true
+		ap.statusMsg = "compacting"
+		ap.streamBuf.Reset()
+		ctx, cancel := context.WithCancel(ap.ctx)
+		ap.runCancel = cancel
+		sid := ap.sessionID
+		go func() {
+			defer cancel()
+			res, err := ap.remote.compactSession(ctx, sid, func(ev agent.Event) {
+				agentEvents <- agentEvMsg{ev: ev}
+			})
+			switch {
+			case err != nil:
+				agentEvents <- agentEvMsg{ev: agent.Event{Type: "error", Error: "compaction: " + err.Error()}}
+			case res != nil && !res.Did:
+				agentEvents <- agentEvMsg{ev: agent.Event{Type: "compact_noop", Content: fmt.Sprintf("nothing to compact yet — using ~%d of %d tokens (%.0f%%; auto-compaction at 85%%)", res.Usage.Used, res.Usage.Limit, res.Usage.Ratio*100)}}
+			}
+			agentDone <- err
+		}()
+		return
+	}
 	sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID)
 	ap.running = true
 	ap.statusMsg = "compacting"
@@ -1884,8 +2421,29 @@ func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- e
 }
 
 func (ap *app) editVision() {
+	if ap.remote != nil {
+		// Daemon owns capabilities.json: fetch it async, then open
+		// the same menu from the fetched config (asyncCapabilitiesGet).
+		go func() {
+			ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+			defer cancel()
+			cfg, err := ap.remote.getCapabilities(ctx)
+			select {
+			case ap.asyncCh <- asyncResult{kind: asyncCapabilitiesGet, capabilities: cfg, err: err}:
+			case <-ap.ctx.Done():
+			}
+		}()
+		return
+	}
 	cfg, _ := config.LoadCapabilities()
-	model := ap.opts.Agent.Model()
+	ap.buildVisionMenu(cfg)
+}
+
+func (ap *app) buildVisionMenu(cfg config.CapabilitiesConfig) {
+	if cfg.Models == nil {
+		cfg.Models = map[string]config.ModelCapability{}
+	}
+	model := ap.activeModelName()
 	ap.activeQuick = &components.VisionQuickMenu{
 		Pos:     components.QuickMenuBelow,
 		Model:   model,
@@ -1893,12 +2451,26 @@ func (ap *app) editVision() {
 		OnAction: func(action string, q *components.VisionQuickMenu) {
 			if action == "save" {
 				cfg.Models[model] = config.ModelCapability{Multimodal: q.Enabled}
-				_ = config.SaveCapabilities(cfg)
 				status := "off"
 				if q.Enabled {
 					status = "on"
 				}
-				ap.appendTranscript(fmt.Sprintf("%svision -> %s (%s)%s\n\n", dim, status, model, reset))
+				msg := fmt.Sprintf("%svision -> %s (%s)%s\n\n", dim, status, model, reset)
+				if ap.remote != nil {
+					saved := cfg
+					go func() {
+						ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+						defer cancel()
+						_, err := ap.remote.postCapabilities(ctx, saved)
+						select {
+						case ap.asyncCh <- asyncResult{kind: asyncConfigSave, saveMsg: msg, err: err}:
+						case <-ap.ctx.Done():
+						}
+					}()
+					return
+				}
+				_ = config.SaveCapabilities(cfg)
+				ap.appendTranscript(msg)
 			}
 		},
 	}
@@ -1940,8 +2512,32 @@ func (ap *app) attachImage(path string) {
 }
 
 func (ap *app) editReasoning() {
+	if ap.remote != nil {
+		// Daemon owns reasoning.json: fetch it async, then open
+		// the same menu from the fetched config (asyncReasoningGet).
+		go func() {
+			ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+			defer cancel()
+			cfg, err := ap.remote.getReasoning(ctx)
+			select {
+			case ap.asyncCh <- asyncResult{kind: asyncReasoningGet, reasoning: cfg, err: err}:
+			case <-ap.ctx.Done():
+			}
+		}()
+		return
+	}
 	cfg, _ := config.LoadReasoningConfig()
-	model := ap.opts.Agent.Model()
+	ap.buildReasoningMenu(cfg)
+}
+
+func (ap *app) buildReasoningMenu(cfg config.ReasoningConfig) {
+	if cfg.Models == nil {
+		cfg.Models = map[string]config.ReasoningRule{}
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = map[string]config.ReasoningRule{}
+	}
+	model := ap.activeModelName()
 	prov := ap.activeProvName
 	isModel := true
 
@@ -1990,14 +2586,35 @@ func (ap *app) editReasoning() {
 					} else {
 						cfg.Providers[key] = rule
 					}
-					_ = config.SaveReasoningConfig(cfg)
+					var msg string
 					if eff, _, enabled := cfg.Resolve(prov, model); enabled && eff != "" {
-						ap.opts.Agent.SetReasoningEffort(eff)
-						ap.appendTranscript(fmt.Sprintf("%sreasoning -> %s%s\n\n", dim, eff, reset))
+						msg = fmt.Sprintf("%sreasoning -> %s%s\n\n", dim, eff, reset)
+						if ap.remote == nil {
+							ap.opts.Agent.SetReasoningEffort(eff)
+						}
 					} else {
-						ap.opts.Agent.SetReasoningEffort("")
-						ap.appendTranscript(fmt.Sprintf("%sreasoning -> default%s\n\n", dim, reset))
+						msg = fmt.Sprintf("%sreasoning -> default%s\n\n", dim, reset)
+						if ap.remote == nil {
+							ap.opts.Agent.SetReasoningEffort("")
+						}
 					}
+					if ap.remote != nil {
+						// Daemon saves reasoning.json and hot-applies
+						// the effort to its own agent (POST /v1/reasoning).
+						saved := cfg
+						go func() {
+							ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+							defer cancel()
+							_, err := ap.remote.postReasoning(ctx, saved)
+							select {
+							case ap.asyncCh <- asyncResult{kind: asyncConfigSave, saveMsg: msg, err: err}:
+							case <-ap.ctx.Done():
+							}
+						}()
+						return
+					}
+					_ = config.SaveReasoningConfig(cfg)
+					ap.appendTranscript(msg)
 				}
 			},
 		}
@@ -2006,6 +2623,29 @@ func (ap *app) editReasoning() {
 }
 
 func (ap *app) recompose() {
+	if ap.remote != nil && ap.running {
+		// Mid-run the cached session lags the streamed transcript;
+		// defer the replay until agentDone refetches the settled copy.
+		ap.pendingRecompose = true
+		return
+	}
+	if ap.remote != nil {
+		// Daemon-client mode: replay from the last fetched session
+		// (getSession); fetch async when the cache is cold/stale —
+		// handleAsyncResult replays once it lands. Never touches
+		// the local (dummy) agent or reads config files here.
+		if ap.remoteSession != nil && ap.remoteSession.ID == ap.sessionID {
+			if len(ap.remoteSession.Messages) <= 1 {
+				return
+			}
+			ap.transcript.Reset()
+			ap.replaySession(ap.remoteSession)
+			return
+		}
+		ap.pendingRecompose = true
+		ap.startSessionFetch()
+		return
+	}
 	sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID)
 	if len(sess.Messages) <= 1 {
 		return
@@ -2192,13 +2832,23 @@ func (ap *app) resolveBackgroundMarkers(transcript string, width int) string {
 		innerW = 24
 	}
 	tasksByID := map[string]target.TaskInfo{}
-	for _, tgt := range ap.opts.Agent.Registry().Targets() {
-		lt, ok := tgt.(*target.LocalTarget)
-		if !ok || lt.Tasks() == nil {
-			continue
-		}
-		for _, info := range lt.Tasks().List() {
+	if ap.remote != nil {
+		// Daemon-client mode: tasks live on the daemon. Poll them
+		// (throttled, off-loop) and render from the cached list —
+		// the async result re-enters draw() via the fingerprint.
+		ap.ensureRemoteTasksFetch()
+		for _, info := range ap.remoteTasks {
 			tasksByID[info.TaskID] = info
+		}
+	} else {
+		for _, tgt := range ap.opts.Agent.Registry().Targets() {
+			lt, ok := tgt.(*target.LocalTarget)
+			if !ok || lt.Tasks() == nil {
+				continue
+			}
+			for _, info := range lt.Tasks().List() {
+				tasksByID[info.TaskID] = info
+			}
 		}
 	}
 	lines := strings.Split(transcript, "\n")
@@ -2318,6 +2968,36 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 // main transcript otherwise) via Agent.ContextUsage. Recomputed only when
 // the message count, compaction state, session, or model changes.
 func (ap *app) contextUsage() (int, int, float64) {
+	if ap.remote != nil && ap.remoteSession != nil && ap.remoteSession.ID == ap.sessionID {
+		// Remote mode: estimate over the fetched session (the local
+		// agent's copy is stale/dummy); the limit comes from the
+		// daemon's usage snapshot when we have one.
+		sess := ap.remoteSession
+		var compKey int64
+		if sess.Compaction != nil {
+			compKey = sess.Compaction.CreatedAt.UnixNano()
+		}
+		limit := 0
+		if ap.remoteUsage != nil {
+			limit = ap.remoteUsage.Limit
+		}
+		key := fmt.Sprintf("remote|%s|%d|%d|%d", ap.sessionID, len(sess.Messages), compKey, limit)
+		if key != ap.usageKey {
+			ap.usageKey = key
+			ap.usageUsed = agent.EstimateTokens(sess.ActiveMessages())
+			if limit == 0 {
+				_, ap.usageLimit, _ = ap.opts.Agent.ContextUsage(sess)
+			} else {
+				ap.usageLimit = limit
+			}
+			if ap.usageLimit > 0 {
+				ap.usageRatio = float64(ap.usageUsed) / float64(ap.usageLimit)
+			} else {
+				ap.usageRatio = 0
+			}
+		}
+		return ap.usageUsed, ap.usageLimit, ap.usageRatio
+	}
 	a := ap.opts.Agent
 	sess := a.GetOrCreateSession(ap.sessionID)
 	var compKey int64

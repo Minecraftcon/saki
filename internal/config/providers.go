@@ -37,6 +37,27 @@ func ExpandEnvVars(s string) string {
 	})
 }
 
+// UnsetEnvVars returns the names of {VAR} placeholders in s whose env
+// var is unset (empty counts as unset, matching ExpandEnvVars),
+// de-duplicated in first-seen order. Callers use it to fail loudly
+// with "env var X is not set" instead of silently sending an
+// unexpanded "{X}" bearer token to a provider endpoint.
+func UnsetEnvVars(s string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range envBraceRe.FindAllString(s, -1) {
+		name := m[1 : len(m)-1]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if os.Getenv(name) == "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // LoadProviders reads ~/.config/saki/providers.json.
 func LoadProviders() (map[string]CustomProvider, error) {
 	dir, err := Dir()

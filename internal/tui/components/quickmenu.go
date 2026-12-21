@@ -47,7 +47,23 @@ func (m *VisionQuickMenu) Render(t Theme, width int) []string {
 	header := fmt.Sprintf("  %s  %s[%s%s%s]%s  %smodel: %s%s",
 		title, t.Border, boxColor, check, t.Border, Reset, t.Dim, m.Model, Reset,
 	)
-	hint := fmt.Sprintf("  %sSpace: toggle multimodal · Enter: save · Esc: close%s", t.Dim, Reset)
+	hintText := "Space: toggle multimodal · Enter: save · Esc: close"
+	layout := LayoutForWidth(width)
+	if width > 0 {
+		switch {
+		case layout.Tiny:
+			hintText = "Space toggle · Enter save · Esc"
+		case layout.Compact:
+			hintText = "Space toggle · Enter save · Esc close"
+		}
+		// Clamp the model name / hint to the safe inner width so
+		// the toggle never overflows a narrow mobile screen.
+		header = layout.Fit(header)
+	}
+	hint := fmt.Sprintf("  %s%s%s", t.Dim, hintText, Reset)
+	if width > 0 {
+		hint = layout.Fit(hint)
+	}
 	return []string{header, hint}
 }
 
@@ -115,27 +131,61 @@ func (m *OutsideWriteQuickMenu) clampIndex() {
 func (m *OutsideWriteQuickMenu) Render(t Theme, width int) []string {
 	m.clampIndex()
 	path := m.Path
-	// Clamp the path to the available width (keep the tail — the filename
-	// end is the informative part for deep paths). The header prefix
-	// ("  HIL approvalOutside workspace write ") is ~38 visible cells.
-	maxPath := width - 40
-	if maxPath < 12 {
-		maxPath = 12
-	}
-	if r := []rune(path); len(r) > maxPath {
-		path = "…" + string(r[len(r)-maxPath+1:])
-	}
-	lines := []string{
-		fmt.Sprintf("  %sOutside workspace write%s %s%s%s", t.Gradient("HIL approval"), Reset, t.Dim, path, Reset),
+	layout := LayoutForWidth(width)
+	var lines []string
+	if width > 0 && layout.Compact {
+		// Mobile widths: the one-line header alone is wider
+		// than the screen, so wrap it — title on one row, the
+		// path tail (filename end) on the next, sized to what
+		// actually fits beside its prefix.
+		lines = append(lines, fmt.Sprintf("  %sHIL approval%s", t.Gradient("HIL approval"), Reset))
+		const prefix = "Outside workspace write: "
+		budget := layout.InnerWidth() - 2 - len([]rune(prefix))
+		if budget < 1 {
+			budget = 1
+		}
+		if r := []rune(path); len(r) > budget {
+			if budget == 1 {
+				path = "…"
+			} else {
+				path = "…" + string(r[len(r)-budget+1:])
+			}
+		}
+		lines = append(lines, layout.Fit(fmt.Sprintf("  %s%s%s%s", t.Dim, prefix, path, Reset)))
+	} else {
+		// Clamp the path to the available width (keep the tail — the filename
+		// end is the informative part for deep paths). The header prefix
+		// ("  HIL approvalOutside workspace write ") is ~38 visible cells.
+		maxPath := width - 40
+		if maxPath < 12 {
+			maxPath = 12
+		}
+		if r := []rune(path); len(r) > maxPath && maxPath > 1 {
+			path = "…" + string(r[len(r)-maxPath+1:])
+		}
+		lines = append(lines, fmt.Sprintf("  %sOutside workspace write%s %s%s%s", t.Gradient("HIL approval"), Reset, t.Dim, path, Reset))
 	}
 	for i, opt := range OutsideWriteOptions {
+		var line string
 		if i == m.Index {
-			lines = append(lines, fmt.Sprintf("  %s▸ %s%s", t.Accent, opt, Reset))
+			line = fmt.Sprintf("  %s▸ %s%s", t.Accent, opt, Reset)
 		} else {
-			lines = append(lines, fmt.Sprintf("  %s  %s%s", t.Dim, opt, Reset))
+			line = fmt.Sprintf("  %s  %s%s", t.Dim, opt, Reset)
 		}
+		if width > 0 && layout.Compact {
+			line = layout.Fit(line)
+		}
+		lines = append(lines, line)
 	}
-	lines = append(lines, fmt.Sprintf("  %s↑/↓: choose · Enter: confirm · Esc: No%s", t.Dim, Reset))
+	hintText := "↑/↓: choose · Enter: confirm · Esc: No"
+	if width > 0 && layout.Tiny {
+		hintText = "↑/↓ choose · Enter · Esc: No"
+	}
+	hint := fmt.Sprintf("  %s%s%s", t.Dim, hintText, Reset)
+	if width > 0 && layout.Compact {
+		hint = layout.Fit(hint)
+	}
+	lines = append(lines, hint)
 	return lines
 }
 
@@ -236,10 +286,16 @@ func (m *ReasoningQuickMenu) Render(t Theme, width int) []string {
 		t.Dim, m.ScopeLabel, Reset,
 	)
 
+	layout := LayoutForWidth(width)
 	n := len(m.Levels)
 	segW := 6
 	if n > 1 {
 		avail := width - 8 - n
+		if width > 0 {
+			// Scale to the safe inner width (same budget the
+			// full-screen reasoning meter uses).
+			avail = layout.InnerWidth() - 2 - n
+		}
 		if avail > 0 {
 			calc := avail / (n - 1)
 			if calc > 10 {
@@ -292,8 +348,24 @@ func (m *ReasoningQuickMenu) Render(t Theme, width int) []string {
 		}
 	}
 
-	hint := fmt.Sprintf("  %sLeft/Right: adjust · Space: toggle · M: scope · Enter: save · Esc: close%s", t.Dim, Reset)
-	return []string{header, meter.String(), labels.String(), hint}
+	hintText := "Left/Right: adjust · Space: toggle · M: scope · Enter: save · Esc: close"
+	if width > 0 {
+		switch {
+		case layout.Tiny:
+			hintText = "←/→ adjust · Space · Enter save"
+		case layout.Compact:
+			hintText = "Left/Right adjust · Space · Enter save"
+		}
+		header = layout.Fit(header)
+	}
+	hint := fmt.Sprintf("  %s%s%s", t.Dim, hintText, Reset)
+	meterLine, labelsLine := meter.String(), labels.String()
+	if width > 0 {
+		hint = layout.Fit(hint)
+		meterLine = layout.Fit(meterLine)
+		labelsLine = layout.Fit(labelsLine)
+	}
+	return []string{header, meterLine, labelsLine, hint}
 }
 
 func (m *ReasoningQuickMenu) HandleKey(e *tcell.EventKey) (consumed bool, done bool) {

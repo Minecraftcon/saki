@@ -10,6 +10,7 @@ import (
 
 	"saki/internal/config"
 	"saki/internal/llm"
+	"saki/internal/target"
 )
 
 // CompactionState records a completed compaction of a session's history.
@@ -216,13 +217,6 @@ func (a *Agent) compactLocked(ctx context.Context, sess *Session, onEvent func(E
 	}
 	// Stream the summary when the provider supports it so UIs can render
 	// the compaction block live; otherwise fall back to a one-shot Chat.
-	sreq := llm.ChatRequest{
-		Model: model,
-		Messages: []llm.Message{
-			{Role: llm.RoleSystem, Content: compactionSystemPrompt},
-			{Role: llm.RoleUser, Content: input.String()},
-		},
-	}
 	var streamed strings.Builder
 	emitDelta := func(d string) {
 		if d == "" {
@@ -233,15 +227,44 @@ func (a *Agent) compactLocked(ctx context.Context, sess *Session, onEvent func(E
 			onEvent(Event{Type: "compaction_delta", Content: d})
 		}
 	}
+
 	var resp llm.ChatResponse
 	var err error
-	switch {
-	case providerStreaming(prov):
-		resp, err = prov.(llm.StreamingProvider).ChatStream(ctx, sreq, emitDelta)
-	case providerReasoningStreaming(prov):
-		resp, err = prov.(llm.ReasoningStreamProvider).ChatStreamReasoning(ctx, sreq, emitDelta, func(string) {})
-	default:
-		resp, err = prov.Chat(ctx, sreq)
+	for level := 0; level <= 3; level++ {
+		streamed.Reset()
+		reqInput := input.String()
+		if level > 0 {
+			degraded := renderForSummary(degradeMessages(msgs[prevFrom:tailStart], level))
+			for len(degraded) > 1 && totalRunes(degraded) > maxChars {
+				degraded = degraded[1:]
+			}
+			var b strings.Builder
+			if strings.TrimSpace(prevSummary) != "" {
+				b.WriteString("PREVIOUS SUMMARY (merge into the new one):\n")
+				b.WriteString(prevSummary)
+				b.WriteString("\n\n---\n\n")
+			}
+			b.WriteString(strings.Join(degraded, "\n"))
+			reqInput = b.String()
+		}
+		sreq := llm.ChatRequest{
+			Model: model,
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Content: compactionSystemPrompt},
+				{Role: llm.RoleUser, Content: reqInput},
+			},
+		}
+		switch {
+		case providerStreaming(prov):
+			resp, err = prov.(llm.StreamingProvider).ChatStream(ctx, sreq, emitDelta)
+		case providerReasoningStreaming(prov):
+			resp, err = prov.(llm.ReasoningStreamProvider).ChatStreamReasoning(ctx, sreq, emitDelta, func(string) {})
+		default:
+			resp, err = prov.Chat(ctx, sreq)
+		}
+		if err == nil || !isOverflowErr(err) || level == 3 {
+			break
+		}
 	}
 	if err != nil {
 		return false, fmt.Errorf("compaction: %w", err)
@@ -252,6 +275,9 @@ func (a *Agent) compactLocked(ctx context.Context, sess *Session, onEvent func(E
 	}
 	if summary == "" {
 		return false, fmt.Errorf("compaction: model returned an empty summary")
+	}
+	if bg := a.backgroundWorkSnapshot(); bg != "" {
+		summary = summary + "\n\n" + bg
 	}
 
 	now := time.Now()
@@ -273,6 +299,89 @@ func (a *Agent) compactLocked(ctx context.Context, sess *Session, onEvent func(E
 		onEvent(Event{Type: "compaction", Content: summary})
 	}
 	return true, nil
+}
+
+// degradeMessages progressively shrinks older messages on overflow:
+//   - 0: full
+//   - 1: clip long tool outputs (>200 chars)
+//   - 2: drop tool output bodies (keep tool name/args + text)
+//   - 3: user text only for older messages (never omits the last message)
+func degradeMessages(msgs []llm.Message, level int) []llm.Message {
+	if level <= 0 || len(msgs) == 0 {
+		return msgs
+	}
+	out := make([]llm.Message, 0, len(msgs))
+	lastIdx := len(msgs) - 1
+	for i, m := range msgs {
+		if i == lastIdx && level >= 3 {
+			out = append(out, m)
+			continue
+		}
+		switch level {
+		case 1:
+			if m.Role == llm.RoleTool && len([]rune(m.Content)) > 200 {
+				rs := []rune(m.Content)
+				m.Content = string(rs[:200]) + fmt.Sprintf("\n... (%d chars omitted)", len(rs)-200)
+			}
+			out = append(out, m)
+		case 2:
+			if m.Role == llm.RoleTool {
+				m.Content = "[tool output omitted]"
+			}
+			out = append(out, m)
+		default: // level >= 3
+			if m.Role == llm.RoleUser {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+func isOverflowErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, tok := range []string{"context length", "context_length", "maximum context", "token limit", "payload too large", "status code: 413", "http 413"} {
+		if strings.Contains(s, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Agent) backgroundWorkSnapshot() string {
+	if a.registry == nil {
+		return ""
+	}
+	var lines []string
+	for _, tgt := range a.registry.Targets() {
+		lt, ok := tgt.(*target.LocalTarget)
+		if !ok || lt.Tasks() == nil {
+			continue
+		}
+		for _, info := range lt.Tasks().List() {
+			if info.Status != "running" {
+				continue
+			}
+			cmd := strings.Join(strings.Fields(info.Command), " ")
+			if rs := []rune(cmd); len(rs) > 200 {
+				cmd = string(rs[:199]) + "…"
+			}
+			lines = append(lines, fmt.Sprintf("- %s (%ds, %s): %s", info.TaskID, info.ElapsedMs/1000, info.Status, cmd))
+			if len(lines) >= 20 {
+				break
+			}
+		}
+		if len(lines) >= 20 {
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "<background-work>\n" + strings.Join(lines, "\n") + "\n</background-work>"
 }
 
 // findTailStart picks where the kept (uncompacted) tail begins: walk from

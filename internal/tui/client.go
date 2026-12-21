@@ -8,12 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
 	"saki/internal/agent"
+	"saki/internal/config"
 	"saki/internal/llm"
 	"saki/internal/netx"
+	"saki/internal/target"
 )
 
 // HTTP client for talking to a `saki serve` daemon. When
@@ -93,9 +97,16 @@ func createProviderViaServer(ctx context.Context, serverURL string, add *pending
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("server: HTTP %d creating provider", resp.StatusCode)
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &e)
+		if e.Error != "" {
+			return fmt.Errorf("server: %s", e.Error)
+		}
+		return fmt.Errorf("server: HTTP %d creating provider: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
 }
@@ -297,6 +308,358 @@ type remoteToolInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Enabled     bool   `json:"enabled"`
+}
+
+// ---- sessions: full fetch + compaction ----
+
+// remoteUsage is the daemon's active-context usage snapshot
+// (GET /v1/sessions/{id}, POST /v1/compact).
+type remoteUsage struct {
+	Used  int     `json:"used"`
+	Limit int     `json:"limit"`
+	Ratio float64 `json:"ratio"`
+}
+
+// remoteSessionResult wraps GET /v1/sessions/{id}: the full session
+// (messages, mode, goal, model, compaction) plus its usage. The
+// server returns the session both nested under "session" and
+// flattened at the top level; both shapes decode here.
+type remoteSessionResult struct {
+	Session *agent.Session `json:"session"`
+	Usage   remoteUsage    `json:"usage"`
+}
+
+func (res *remoteSessionResult) UnmarshalJSON(data []byte) error {
+	var wrapped struct {
+		Session *agent.Session `json:"session"`
+		Usage   *remoteUsage   `json:"usage"`
+	}
+	if err := json.Unmarshal(data, &wrapped); err == nil && wrapped.Session != nil {
+		res.Session = wrapped.Session
+		if wrapped.Usage != nil {
+			res.Usage = *wrapped.Usage
+		}
+		return nil
+	}
+	var sess agent.Session
+	if err := json.Unmarshal(data, &sess); err != nil {
+		return err
+	}
+	res.Session = &sess
+	var flat struct {
+		Usage *remoteUsage `json:"usage"`
+	}
+	if err := json.Unmarshal(data, &flat); err == nil && flat.Usage != nil {
+		res.Usage = *flat.Usage
+	}
+	return nil
+}
+
+func (r *remoteAPI) getSession(ctx context.Context, id string) (*remoteSessionResult, error) {
+	var out remoteSessionResult
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// remoteCompactResult is the JSON result of POST /v1/compact.
+// Compacted and Did are synced synonyms (see server.compactResponse).
+type remoteCompactResult struct {
+	SessionID string      `json:"session_id"`
+	Compacted bool        `json:"compacted"`
+	Did       bool        `json:"did"`
+	Summary   string      `json:"summary,omitempty"`
+	Usage     remoteUsage `json:"usage"`
+}
+
+func (res *remoteCompactResult) normalize() {
+	if res.Did {
+		res.Compacted = true
+	}
+	if res.Compacted {
+		res.Did = true
+	}
+}
+
+// compactSession runs a manual compaction on the daemon session,
+// streaming compaction_delta/compaction events to onEvent when the
+// server streams (it does when asked). A non-streaming JSON reply is
+// adapted to the same event shape: a compacted result with a summary
+// produces one "compaction" event. Errors return (never as events),
+// except that streamed deltas/done already forwarded stay forwarded.
+func (r *remoteAPI) compactSession(ctx context.Context, sessionID string, onEvent func(agent.Event)) (*remoteCompactResult, error) {
+	payload, err := json.Marshal(map[string]any{"session_id": sessionID, "stream": true})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.base+"/v1/compact", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &e)
+		if e.Error != "" {
+			return nil, fmt.Errorf("server: %s", e.Error)
+		}
+		return nil, fmt.Errorf("server: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		var out remoteCompactResult
+		if len(data) > 0 {
+			if err := json.Unmarshal(data, &out); err != nil {
+				return nil, err
+			}
+		}
+		out.normalize()
+		if out.Compacted && out.Summary != "" && onEvent != nil {
+			onEvent(agent.Event{Type: "compaction", Content: out.Summary})
+		}
+		return &out, nil
+	}
+	var result *remoteCompactResult
+	sawCompaction := false
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var ev agent.Event
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			continue
+		}
+		switch ev.Type {
+		case "compact_done":
+			var done remoteCompactResult
+			if err := json.Unmarshal([]byte(ev.Content), &done); err == nil {
+				done.normalize()
+				result = &done
+			}
+		case "compact_error":
+			msg := ev.Error
+			if msg == "" {
+				msg = ev.Content
+			}
+			return result, fmt.Errorf("server: %s", msg)
+		default:
+			if ev.Type == "compaction" {
+				sawCompaction = true
+			}
+			if onEvent != nil {
+				onEvent(ev)
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return result, err
+	}
+	if result == nil {
+		result = &remoteCompactResult{SessionID: sessionID, Compacted: sawCompaction, Did: sawCompaction}
+	}
+	result.normalize()
+	return result, nil
+}
+
+// ---- background tasks ----
+
+func (r *remoteAPI) getTasks(ctx context.Context) ([]target.TaskInfo, error) {
+	var out struct {
+		Tasks []target.TaskInfo `json:"tasks"`
+	}
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/tasks", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Tasks, nil
+}
+
+// ---- reasoning / capabilities configs ----
+
+func (r *remoteAPI) getReasoning(ctx context.Context) (*config.ReasoningConfig, error) {
+	var out config.ReasoningConfig
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/reasoning", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Providers == nil {
+		out.Providers = map[string]config.ReasoningRule{}
+	}
+	if out.Models == nil {
+		out.Models = map[string]config.ReasoningRule{}
+	}
+	return &out, nil
+}
+
+func (r *remoteAPI) postReasoning(ctx context.Context, cfg config.ReasoningConfig) (*config.ReasoningConfig, error) {
+	var out config.ReasoningConfig
+	if err := r.doJSON(ctx, http.MethodPost, "/v1/reasoning", cfg, &out); err != nil {
+		return nil, err
+	}
+	if out.Providers == nil {
+		out.Providers = map[string]config.ReasoningRule{}
+	}
+	if out.Models == nil {
+		out.Models = map[string]config.ReasoningRule{}
+	}
+	return &out, nil
+}
+
+func (r *remoteAPI) getCapabilities(ctx context.Context) (*config.CapabilitiesConfig, error) {
+	var out config.CapabilitiesConfig
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/capabilities", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Models == nil {
+		out.Models = map[string]config.ModelCapability{}
+	}
+	return &out, nil
+}
+
+func (r *remoteAPI) postCapabilities(ctx context.Context, cfg config.CapabilitiesConfig) (*config.CapabilitiesConfig, error) {
+	var out config.CapabilitiesConfig
+	if err := r.doJSON(ctx, http.MethodPost, "/v1/capabilities", cfg, &out); err != nil {
+		return nil, err
+	}
+	if out.Models == nil {
+		out.Models = map[string]config.ModelCapability{}
+	}
+	return &out, nil
+}
+
+// ---- unified model registry ----
+
+// remoteModelRegistryEntry is one model's merged settings:
+// reasoning rule, multimodal flag and context window.
+type remoteModelRegistryEntry struct {
+	Model         string               `json:"model"`
+	Reasoning     config.ReasoningRule `json:"reasoning"`
+	Multimodal    bool                 `json:"multimodal"`
+	ContextTokens int                  `json:"context_tokens"`
+}
+
+// remoteModelRegistry is the GET /v1/models/registry payload. Models
+// may arrive as a list ("models"/"entries") or a map keyed by model
+// ID ("registry"); UnmarshalJSON normalizes all three views.
+type remoteModelRegistry struct {
+	ActiveProvider string                              `json:"active_provider"`
+	ActiveModel    string                              `json:"active_model"`
+	Models         []remoteModelRegistryEntry          `json:"models"`
+	Entries        []remoteModelRegistryEntry          `json:"entries,omitempty"`
+	Registry       map[string]remoteModelRegistryEntry `json:"registry,omitempty"`
+}
+
+func decodeRegistryEntries(raw json.RawMessage) ([]remoteModelRegistryEntry, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var list []remoteModelRegistryEntry
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list, true
+	}
+	var byModel map[string]remoteModelRegistryEntry
+	if err := json.Unmarshal(raw, &byModel); err == nil {
+		out := make([]remoteModelRegistryEntry, 0, len(byModel))
+		for model, e := range byModel {
+			if e.Model == "" {
+				e.Model = model
+			}
+			out = append(out, e)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
+		return out, true
+	}
+	return nil, false
+}
+
+func (reg *remoteModelRegistry) UnmarshalJSON(data []byte) error {
+	// Bare list form.
+	var bare []remoteModelRegistryEntry
+	if err := json.Unmarshal(data, &bare); err == nil {
+		reg.normalize(bare)
+		return nil
+	}
+	var raw struct {
+		ActiveProvider string          `json:"active_provider"`
+		ActiveModel    string          `json:"active_model"`
+		Models         json.RawMessage `json:"models"`
+		Entries        json.RawMessage `json:"entries"`
+		Registry       json.RawMessage `json:"registry"`
+		// Single-entry flat form (POST echo): reasoning/multimodal/
+		// context_tokens at the top level next to "model".
+		Model         string               `json:"model"`
+		Reasoning     config.ReasoningRule `json:"reasoning"`
+		Multimodal    bool                 `json:"multimodal"`
+		ContextTokens int                  `json:"context_tokens"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	reg.ActiveProvider = raw.ActiveProvider
+	reg.ActiveModel = raw.ActiveModel
+	for _, candidate := range []json.RawMessage{raw.Models, raw.Entries, raw.Registry} {
+		if entries, ok := decodeRegistryEntries(candidate); ok && len(entries) > 0 {
+			reg.normalize(entries)
+			return nil
+		}
+	}
+	if raw.Model != "" {
+		reg.normalize([]remoteModelRegistryEntry{{
+			Model:         raw.Model,
+			Reasoning:     raw.Reasoning,
+			Multimodal:    raw.Multimodal,
+			ContextTokens: raw.ContextTokens,
+		}})
+		return nil
+	}
+	reg.normalize(nil)
+	return nil
+}
+
+func (reg *remoteModelRegistry) normalize(models []remoteModelRegistryEntry) {
+	if models == nil {
+		models = []remoteModelRegistryEntry{}
+	}
+	reg.Models = models
+	reg.Entries = models
+	reg.Registry = make(map[string]remoteModelRegistryEntry, len(models))
+	for _, e := range models {
+		reg.Registry[e.Model] = e
+	}
+}
+
+func (r *remoteAPI) getModelRegistry(ctx context.Context) (*remoteModelRegistry, error) {
+	var out remoteModelRegistry
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/models/registry", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *remoteAPI) postModelRegistry(ctx context.Context, entries []remoteModelRegistryEntry) (*remoteModelRegistry, error) {
+	if entries == nil {
+		entries = []remoteModelRegistryEntry{}
+	}
+	var out remoteModelRegistry
+	if err := r.doJSON(ctx, http.MethodPost, "/v1/models/registry", map[string]any{"models": entries}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (r *remoteAPI) targetsAndTools(ctx context.Context) ([]remoteTargetInfo, []remoteToolInfo, error) {

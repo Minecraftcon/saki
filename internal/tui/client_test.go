@@ -3,12 +3,14 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"saki/internal/agent"
+	"saki/internal/config"
 )
 
 func TestRemoteChatStream(t *testing.T) {
@@ -64,5 +66,138 @@ func TestRemoteChatStream(t *testing.T) {
 	}
 	if len(errEvents) != 1 || errEvents[0].Type != "error" {
 		t.Fatalf("error events = %+v", errEvents)
+	}
+}
+
+func TestRemoteSessionTasksAndRegistry(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
+			_, _ = w.Write([]byte(`{"session":{"id":"sess-1","mode":"edit","goal":"ship","messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}]},"usage":{"used":42,"limit":1000,"ratio":0.042}}`))
+		case r.URL.Path == "/v1/tasks":
+			_, _ = w.Write([]byte(`{"tasks":[{"task_id":"t-1","command":"sleep 1","status":"running","elapsed_ms":5}]}`))
+		case r.URL.Path == "/v1/reasoning" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"providers":{},"models":{"gpt-x":{"enabled":true,"effort":"high","levels":["low","high"]}}}`))
+		case r.URL.Path == "/v1/reasoning" && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"providers":{},"models":{"gpt-x":{"enabled":true,"effort":"low"}}}`))
+		case r.URL.Path == "/v1/capabilities" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"models":{"gpt-x":{"multimodal":true}}}`))
+		case r.URL.Path == "/v1/capabilities" && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"models":{"gpt-x":{"multimodal":false}}}`))
+		case r.URL.Path == "/v1/models/registry" && r.Method == http.MethodGet:
+			// Map ("registry") form must normalize to a list too.
+			_, _ = w.Write([]byte(`{"active_model":"gpt-x","registry":{"gpt-x":{"model":"gpt-x","reasoning":{"enabled":true,"effort":"high"},"multimodal":true,"context_tokens":128000}}}`))
+		case r.URL.Path == "/v1/models/registry" && r.Method == http.MethodPost:
+			var req struct {
+				Models []remoteModelRegistryEntry `json:"models"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if len(req.Models) != 1 || req.Models[0].Model != "gpt-x" || req.Models[0].ContextTokens != 64000 {
+				t.Errorf("registry POST = %+v", req.Models)
+			}
+			_, _ = w.Write([]byte(`{"models":[{"model":"gpt-x","reasoning":{"enabled":true,"effort":"low"},"multimodal":false,"context_tokens":64000}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	defer srv.Close()
+	remote := newRemoteAPI(srv.URL)
+	ctx := context.Background()
+
+	got, err := remote.getSession(ctx, "sess-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Session == nil || got.Session.Goal != "ship" || len(got.Session.Messages) != 2 || got.Usage.Used != 42 {
+		t.Fatalf("getSession = %+v", got)
+	}
+
+	tasks, err := remote.getTasks(ctx)
+	if err != nil || len(tasks) != 1 || tasks[0].TaskID != "t-1" {
+		t.Fatalf("getTasks = %+v, %v", tasks, err)
+	}
+
+	rcfg, err := remote.getReasoning(ctx)
+	if err != nil || rcfg.Models["gpt-x"].Effort != "high" {
+		t.Fatalf("getReasoning = %+v, %v", rcfg, err)
+	}
+	if _, err := remote.postReasoning(ctx, config.ReasoningConfig{
+		Providers: map[string]config.ReasoningRule{},
+		Models:    map[string]config.ReasoningRule{"gpt-x": {Enabled: true, Effort: "low"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	caps, err := remote.getCapabilities(ctx)
+	if err != nil || !caps.Models["gpt-x"].Multimodal {
+		t.Fatalf("getCapabilities = %+v, %v", caps, err)
+	}
+	if _, err := remote.postCapabilities(ctx, config.CapabilitiesConfig{
+		Models: map[string]config.ModelCapability{"gpt-x": {Multimodal: false}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := remote.getModelRegistry(ctx)
+	if err != nil || len(reg.Models) != 1 || reg.Models[0].ContextTokens != 128000 || !reg.Models[0].Multimodal {
+		t.Fatalf("getModelRegistry = %+v, %v", reg, err)
+	}
+	reg, err = remote.postModelRegistry(ctx, []remoteModelRegistryEntry{{
+		Model: "gpt-x", Reasoning: config.ReasoningRule{Enabled: true, Effort: "low"}, ContextTokens: 64000,
+	}})
+	if err != nil || len(reg.Models) != 1 || reg.Models[0].ContextTokens != 64000 {
+		t.Fatalf("postModelRegistry = %+v, %v", reg, err)
+	}
+}
+
+func TestRemoteCompactSession(t *testing.T) {
+	// SSE form: streamed compaction event + compact_done result.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/compact" {
+			t.Errorf("path = %s, want /v1/compact", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		events := []agent.Event{
+			{Type: "compaction_delta", Content: "sum"},
+			{Type: "compaction", Content: "summary text"},
+			{Type: "compact_done", Content: `{"session_id":"sess-1","compacted":true,"did":true,"summary":"summary text","usage":{"used":10,"limit":1000,"ratio":0.01}}`},
+		}
+		for _, ev := range events {
+			b, _ := json.Marshal(ev)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, b)
+		}
+	}))
+	defer srv.Close()
+	var got []agent.Event
+	res, err := newRemoteAPI(srv.URL).compactSession(context.Background(), "sess-1", func(ev agent.Event) {
+		got = append(got, ev)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res == nil || !res.Did || !res.Compacted || res.Usage.Used != 10 {
+		t.Fatalf("compact result = %+v", res)
+	}
+	if len(got) != 2 || got[1].Type != "compaction" {
+		t.Fatalf("forwarded events = %+v, want delta+compaction (done suppressed)", got)
+	}
+
+	// JSON form: summary synthesized into a compaction event.
+	jsonSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_id":"sess-1","compacted":true,"did":true,"summary":"json summary","usage":{"used":5,"limit":1000,"ratio":0.005}}`))
+	}))
+	defer jsonSrv.Close()
+	got = nil
+	res, err = newRemoteAPI(jsonSrv.URL).compactSession(context.Background(), "sess-1", func(ev agent.Event) {
+		got = append(got, ev)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res == nil || !res.Did || len(got) != 1 || got[0].Content != "json summary" {
+		t.Fatalf("json compact = %+v events=%+v", res, got)
 	}
 }

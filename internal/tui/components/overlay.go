@@ -80,12 +80,111 @@ func pollOverlayEvent(s tcell.Screen) tcell.Event {
 }
 
 func drawTextRow(s tcell.Screen, y, w int, line string, base tcell.Style) {
+	// Clamp to the screen width with an ellipsis instead of
+	// cutting mid-word (or mid-escape) at the right edge.
+	line = ClampLine(line, w)
 	cells := ParseANSILine(line, base)
 	for x, c := range cells {
 		if x >= w {
 			break
 		}
 		s.SetContent(x, y, c.R, nil, c.Style)
+	}
+}
+
+// TcellPickProvider renders a single-list provider selector where each
+// provider appears once (active marked with "*"). Pressing Enter selects
+// the highlighted item; pressing 'e'/'E' returns action "edit".
+func TcellPickProvider(s tcell.Screen, title string, items []string, activeName string) (idx int, action string) {
+	if len(items) == 0 {
+		return -1, "cancel"
+	}
+	selected := 0
+	for i, it := range items {
+		if it == activeName {
+			selected = i
+			break
+		}
+	}
+	for {
+		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
+		s.Clear()
+		t := currentOverlayTheme()
+
+		drawTextRow(s, 0, w, layout.Fit(t.Gradient(title)), tcell.StyleDefault)
+		maxVis := layout.VisibleRows(3)
+		if maxVis < 1 {
+			maxVis = 1
+		}
+		start := 0
+		if selected >= maxVis {
+			start = selected - maxVis + 1
+		}
+		end := start + maxVis
+		if end > len(items) {
+			end = len(items)
+		}
+		y := 2
+		for i := start; i < end && y < h-1; i++ {
+			item := items[i]
+			mark := " "
+			if item == activeName {
+				mark = "*"
+			}
+			if i == selected {
+				drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" %s>%s %s %s%s%s", t.Accent, Reset, mark, t.Bold, item, Reset)), tcell.StyleDefault)
+			} else {
+				drawTextRow(s, y, w, layout.Fit(fmt.Sprintf("   %s %s%s%s", mark, t.Dim, item, Reset)), tcell.StyleDefault)
+			}
+			y++
+		}
+		if h > 1 {
+			hint := "Enter: switch · E: edit · Esc: cancel"
+			if layout.Compact {
+				hint = "Enter: use · E: edit · Esc"
+			}
+			drawTextRow(s, h-1, w, layout.Fit(fmt.Sprintf(" %s%s%s", t.Dim, hint, Reset)), tcell.StyleDefault)
+		}
+		s.HideCursor()
+		s.Show()
+
+		ev := pollOverlayEvent(s)
+		if ev == nil {
+			return -1, "cancel"
+		}
+		switch e := ev.(type) {
+		case *tcell.EventResize:
+			s.Sync()
+		case *tcell.EventKey:
+			switch e.Key() {
+			case tcell.KeyEscape, tcell.KeyCtrlC:
+				return -1, "cancel"
+			case tcell.KeyEnter:
+				return selected, "select"
+			case tcell.KeyUp:
+				if selected > 0 {
+					selected--
+				}
+			case tcell.KeyDown:
+				if selected < len(items)-1 {
+					selected++
+				}
+			case tcell.KeyRune:
+				switch e.Rune() {
+				case 'e', 'E':
+					return selected, "edit"
+				case 'k':
+					if selected > 0 {
+						selected--
+					}
+				case 'j':
+					if selected < len(items)-1 {
+						selected++
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -99,6 +198,7 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 
 	for {
 		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
 		s.Clear()
 		th := activeOverlayTheme()
 
@@ -107,7 +207,7 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 		if len(query) > 0 {
 			header += fmt.Sprintf(" %s/ %s%s", t.Dim, string(query), Reset)
 		}
-		drawTextRow(s, 0, w, header, tcell.StyleDefault)
+		drawTextRow(s, 0, w, layout.Fit(header), tcell.StyleDefault)
 
 		q := strings.ToLower(string(query))
 		var matches []int
@@ -126,10 +226,7 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 			if selected < 0 {
 				selected = 0
 			}
-			maxVis := h - 3
-			if maxVis < 1 {
-				maxVis = 1
-			}
+			maxVis := layout.PickerRows()
 			start := 0
 			if selected >= maxVis {
 				start = selected - maxVis + 1
@@ -142,9 +239,9 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 			for i := start; i < end; i++ {
 				item := items[matches[i]]
 				if i == selected {
-					drawTextRow(s, y, w, fmt.Sprintf(" %s>%s %s%s%s", t.Accent, Reset, t.Bold, item, Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" %s>%s %s%s%s", t.Accent, Reset, t.Bold, item, Reset)), tcell.StyleDefault)
 				} else {
-					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s%s", t.Dim, item, Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" - %s%s%s", t.Dim, item, Reset)), tcell.StyleDefault)
 				}
 				y++
 			}
@@ -177,10 +274,7 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 			case btns&tcell.Button1 != 0 && clickY >= 1:
 				// Tap on a row selects and confirms it (items
 				// start at y=1 under the header).
-				maxVis := h - 3
-				if maxVis < 1 {
-					maxVis = 1
-				}
+				maxVis := layout.PickerRows()
 				start := 0
 				if selected >= maxVis {
 					start = selected - maxVis + 1
@@ -229,6 +323,229 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 	}
 }
 
+// ModelPickerEntry is one row of the unified /models picker: either a
+// provider group header (Header, not selectable), a concrete model
+// (Provider+Model set, Label is the display text incl. any badges), a
+// per-provider "fetch / manage models" action (FetchModels), or the
+// trailing "+ Add provider..." action (AddProvider).
+type ModelPickerEntry struct {
+	Provider    string
+	Model       string
+	Label       string
+	Active      bool // the currently active provider+model (marked *)
+	Header      bool
+	FetchModels bool
+	AddProvider bool
+}
+
+// modelEntryMatches reports whether e matches the lower-cased query q
+// by provider, model ID or display label (so searching a provider name
+// shows all of its models).
+func modelEntryMatches(e ModelPickerEntry, q string) bool {
+	if q == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(e.Provider+" "+e.Model+" "+e.Label), q)
+}
+
+// visibleModelRows returns the entry indices to draw for query q:
+// matching selectable entries plus the header of every group that has
+// at least one visible entry (all headers when q is empty).
+func visibleModelRows(entries []ModelPickerEntry, q string) []int {
+	var rows []int
+	for i, e := range entries {
+		if e.Header {
+			if q == "" {
+				rows = append(rows, i)
+				continue
+			}
+			for j := i + 1; j < len(entries) && !entries[j].Header; j++ {
+				if modelEntryMatches(entries[j], q) {
+					rows = append(rows, i)
+					break
+				}
+			}
+			continue
+		}
+		if modelEntryMatches(e, q) {
+			rows = append(rows, i)
+		}
+	}
+	return rows
+}
+
+// TcellPickModel renders the searchable, provider-grouped single-select
+// model picker. It opens on the Active entry (falling back to the first
+// selectable row), skips headers while navigating, and returns the
+// index into entries of the chosen row (-1 on cancel/no match).
+func TcellPickModel(s tcell.Screen, title string, entries []ModelPickerEntry) int {
+	selected := -1
+	for i, e := range entries {
+		if e.Header {
+			continue
+		}
+		if selected < 0 {
+			selected = i
+		}
+		if e.Active {
+			selected = i
+			break
+		}
+	}
+	if selected < 0 {
+		return -1
+	}
+	var query []rune
+
+	for {
+		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
+		s.Clear()
+		t := currentOverlayTheme()
+
+		header := t.Gradient(title)
+		if len(query) > 0 {
+			header += fmt.Sprintf(" %s/ %s%s", t.Dim, string(query), Reset)
+		}
+		drawTextRow(s, 0, w, layout.Fit(header), tcell.StyleDefault)
+
+		q := strings.ToLower(string(query))
+		rows := visibleModelRows(entries, q)
+		var selectable []int
+		selRow := -1
+		for ri, ei := range rows {
+			if entries[ei].Header {
+				continue
+			}
+			selectable = append(selectable, ei)
+			if ei == selected {
+				selRow = ri
+			}
+		}
+		if len(selectable) == 0 {
+			selected = -1
+			selRow = -1
+		} else if selRow < 0 {
+			// Query changed (or selection filtered out): reset to the
+			// first visible selectable, matching TcellPickOne.
+			selected = selectable[0]
+			for ri, ei := range rows {
+				if ei == selected {
+					selRow = ri
+					break
+				}
+			}
+		}
+		move := func(delta int) {
+			if len(selectable) == 0 || selected < 0 {
+				return
+			}
+			pos := 0
+			for i, ei := range selectable {
+				if ei == selected {
+					pos = i
+					break
+				}
+			}
+			pos += delta
+			if pos < 0 {
+				pos = 0
+			}
+			if pos >= len(selectable) {
+				pos = len(selectable) - 1
+			}
+			selected = selectable[pos]
+		}
+
+		maxVis := layout.PickerRows()
+		start := 0
+		if selRow >= maxVis {
+			start = selRow - maxVis + 1
+		}
+		end := start + maxVis
+		if end > len(rows) {
+			end = len(rows)
+		}
+
+		if len(rows) == 0 {
+			drawTextRow(s, 1, w, fmt.Sprintf(" %s(no matches)%s", t.Dim, Reset), tcell.StyleDefault)
+		} else {
+			y := 1
+			for ri := start; ri < end && y < h; ri++ {
+				e := entries[rows[ri]]
+				switch {
+				case e.Header:
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" %s%s%s", t.Accent, t.Bold+e.Label, Reset)), tcell.StyleDefault)
+				case rows[ri] == selected:
+					activeMark := " "
+					if e.Active {
+						activeMark = "*"
+					}
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" %s>%s%s %s%s%s", t.Accent, activeMark, Reset, t.Bold, e.Label, Reset)), tcell.StyleDefault)
+				case e.Active:
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf("  %s*%s %s%s%s", t.Accent, Reset, t.Bold, e.Label, Reset)), tcell.StyleDefault)
+				case e.AddProvider:
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" -  %s%s%s", t.Accent, e.Label, Reset)), tcell.StyleDefault)
+				default:
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" -  %s%s%s", t.Dim, e.Label, Reset)), tcell.StyleDefault)
+				}
+				y++
+			}
+			if rem := len(rows) - end; rem > 0 && y < h {
+				drawTextRow(s, y, w, fmt.Sprintf(" %s(%d more ...)%s", t.Dim, rem, Reset), tcell.StyleDefault)
+			}
+		}
+		s.HideCursor()
+		s.Show()
+
+		ev := pollOverlayEvent(s)
+		if ev == nil { // ctx cancelled (SIGINT): abort so Run can restore the terminal
+			return -1
+		}
+		switch e := ev.(type) {
+		case *tcell.EventResize:
+			s.Sync()
+		case *tcell.EventMouse:
+			btns := e.Buttons()
+			_, clickY := e.Position()
+			switch {
+			case btns&tcell.WheelUp != 0:
+				move(-1)
+			case btns&tcell.WheelDown != 0:
+				move(1)
+			case btns&tcell.Button1 != 0 && clickY >= 1:
+				if ri := start + (clickY - 1); ri >= 0 && ri < len(rows) && !entries[rows[ri]].Header {
+					return rows[ri]
+				}
+			}
+		case *tcell.EventKey:
+			switch e.Key() {
+			case tcell.KeyEscape, tcell.KeyCtrlC:
+				return -1
+			case tcell.KeyEnter:
+				if selected < 0 {
+					return -1
+				}
+				return selected
+			case tcell.KeyUp:
+				move(-1)
+			case tcell.KeyDown:
+				move(1)
+			case tcell.KeyPgUp:
+				move(-10)
+			case tcell.KeyPgDn:
+				move(10)
+			case tcell.KeyBackspace, tcell.KeyBackspace2:
+				if len(query) > 0 {
+					query = query[:len(query)-1]
+				}
+			case tcell.KeyRune:
+				query = append(query, e.Rune())
+			}
+		}
+	}
+}
+
 // TcellPickMany renders a searchable multi-select checklist directly on the tcell screen.
 func TcellPickMany(s tcell.Screen, title string, items []string, preselected map[string]bool) []string {
 	if len(items) == 0 {
@@ -245,6 +562,7 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 
 	for {
 		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
 		s.Clear()
 		th := activeOverlayTheme()
 
@@ -253,7 +571,7 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 		if len(query) > 0 {
 			header += fmt.Sprintf(" %s/ %s%s", t.Dim, string(query), Reset)
 		}
-		drawTextRow(s, 0, w, header, tcell.StyleDefault)
+		drawTextRow(s, 0, w, layout.Fit(header), tcell.StyleDefault)
 
 		q := strings.ToLower(string(query))
 		var matches []int
@@ -272,10 +590,7 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 			if selected < 0 {
 				selected = 0
 			}
-			maxVis := h - 3
-			if maxVis < 1 {
-				maxVis = 1
-			}
+			maxVis := layout.PickerRows()
 			start := 0
 			if selected >= maxVis {
 				start = selected - maxVis + 1
@@ -292,11 +607,11 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 					mark = "[x]"
 				}
 				if i == selected {
-					drawTextRow(s, y, w, fmt.Sprintf(" %s>%s %s%s %s%s", t.Accent, Reset, t.Bold, mark, items[orig], Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" %s>%s %s%s %s%s", t.Accent, Reset, t.Bold, mark, items[orig], Reset)), tcell.StyleDefault)
 				} else if checked[orig] {
-					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s%s %s%s", t.Accent, mark, Reset, items[orig], Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" - %s%s%s %s%s", t.Accent, mark, Reset, items[orig], Reset)), tcell.StyleDefault)
 				} else {
-					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s %s%s", t.Dim, mark, items[orig], Reset), tcell.StyleDefault)
+					drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" - %s%s %s%s", t.Dim, mark, items[orig], Reset)), tcell.StyleDefault)
 				}
 				y++
 			}
@@ -329,10 +644,7 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 			case btns&tcell.Button1 != 0 && clickY >= 1:
 				// Tap a row to toggle its check (items start
 				// at y=1 under the header); Enter confirms.
-				maxVis := h - 3
-				if maxVis < 1 {
-					maxVis = 1
-				}
+				maxVis := layout.PickerRows()
 				start := 0
 				if selected >= maxVis {
 					start = selected - maxVis + 1
@@ -383,29 +695,79 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 }
 
 // TcellField prompts for a single-line input directly on the tcell screen with an optional Tab hint.
+// On Compact/Tiny widths the label stacks above the input (full
+// width, horizontally scrolled to keep the cursor visible)
+// instead of sharing its row.
 func TcellField(s tcell.Screen, title, label, hint string) (string, bool) {
 	var buf []rune
 	for {
-		w, _ := s.Size()
+		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
 		s.Clear()
 		t := currentOverlayTheme()
 		if title != "" {
-			drawTextRow(s, 0, w, t.Gradient(title), tcell.StyleDefault)
+			drawTextRow(s, 0, w, layout.Fit(t.Gradient(title)), tcell.StyleDefault)
 		}
-		y := 1
+		contentY := 1
 		if title == "" {
-			y = 0
+			contentY = 0
 		}
-		line := t.Accent + label + Reset + string(buf)
+		labelRunes := len([]rune(label))
+
+		// Input column and visible width in this layout: beside
+		// the label on desktop, below it (full width) on mobile.
+		inputCol, inputY, avail := labelRunes, contentY, w-labelRunes
+		indent := ""
+		if layout.StackedLabels() {
+			indent = strings.Repeat(" ", layout.Padding())
+			inputCol = layout.Padding()
+			inputY = contentY + 1
+			avail = layout.InnerWidth() - layout.Padding()
+		}
+		if avail < 1 {
+			avail = 1
+		}
+		// Keep the (end) cursor visible by scrolling the input.
+		offset := 0
+		if len(buf) > avail {
+			offset = len(buf) - avail
+		}
+		end := offset + avail
+		if end > len(buf) {
+			end = len(buf)
+		}
+		visible := string(buf[offset:end])
+		hintText := ""
 		if len(buf) == 0 && hint != "" {
-			line += t.Dim + hint + Reset
+			hintText = t.Dim + hint + Reset
 		}
-		drawTextRow(s, y, w, line, tcell.StyleDefault)
-		cx := len(label) + len(buf)
+
+		if layout.StackedLabels() {
+			labelLine := indent + t.Accent + label + Reset
+			if contentY < h {
+				drawTextRow(s, contentY, w, layout.Fit(labelLine), tcell.StyleDefault)
+			}
+			if inputY < h {
+				drawTextRow(s, inputY, w, indent+visible+hintText, tcell.StyleDefault)
+			}
+		} else {
+			line := t.Accent + label + Reset + visible + hintText
+			if contentY < h {
+				drawTextRow(s, contentY, w, line, tcell.StyleDefault)
+			}
+		}
+		cx := inputCol + (len(buf) - offset)
 		if cx >= w {
 			cx = w - 1
 		}
-		s.ShowCursor(cx, y)
+		if cx < 0 {
+			cx = 0
+		}
+		if inputY < h && w > 0 {
+			s.ShowCursor(cx, inputY)
+		} else {
+			s.HideCursor()
+		}
 		s.Show()
 
 		ev := pollOverlayEvent(s)
@@ -440,6 +802,7 @@ func drawTextRowAt(s tcell.Screen, x0, y, maxW int, line string, base tcell.Styl
 	if maxW <= 0 {
 		return
 	}
+	line = ClampLine(line, maxW)
 	cells := ParseANSILine(line, base)
 	for i, c := range cells {
 		if i >= maxW {
@@ -513,13 +876,14 @@ func TcellPickTheme(s tcell.Screen, title string, names []string) int {
 	}
 	for {
 		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
 		t := ThemeByName(names[selected])
 		s.SetStyle(tcell.StyleDefault)
 		s.Clear()
 
-		drawTextRow(s, 0, w, fmt.Sprintf("%s%s", t.Gradient(title), Reset), tcell.StyleDefault)
+		drawTextRow(s, 0, w, layout.Fit(fmt.Sprintf("%s%s", t.Gradient(title), Reset)), tcell.StyleDefault)
 
-		if w >= 64 && h >= 8 {
+		if !layout.Compact && layout.Width >= 64 && layout.Height >= 8 {
 			// Side-by-side: left selector, right live preview.
 			leftW := w / 3
 			if leftW < 18 {
@@ -532,10 +896,7 @@ func TcellPickTheme(s tcell.Screen, title string, names []string) int {
 			rightX := divX + 2
 			rightW := w - rightX
 
-			listH := h - 2
-			if listH < 1 {
-				listH = 1
-			}
+			listH := layout.VisibleRows(2)
 			start := 0
 			if selected >= listH {
 				start = selected - listH + 1
@@ -568,8 +929,9 @@ func TcellPickTheme(s tcell.Screen, title string, names []string) int {
 				drawTextRowAt(s, rightX, y, rightW, line, tcell.StyleDefault)
 			}
 		} else {
-			// Stacked layout for narrow terminals.
-			maxList := h / 3
+			// Stacked layout for narrow/short terminals: a short
+			// list on top, preview below it in the remaining rows.
+			maxList := layout.Height / 3
 			if maxList < 3 {
 				maxList = 3
 			}
@@ -663,6 +1025,7 @@ func TcellReasoningMeter(s tcell.Screen, state *ReasoningMeterState) string {
 
 	for {
 		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
 		t := currentOverlayTheme()
 		s.SetStyle(tcell.StyleDefault)
 		s.Clear()
@@ -676,17 +1039,18 @@ func TcellReasoningMeter(s tcell.Screen, state *ReasoningMeterState) string {
 			t.Border, t.Accent, check, t.Border, Reset,
 			t.Dim, state.ScopeLabel, Reset,
 		)
-		drawTextRow(s, 0, w, header, tcell.StyleDefault)
+		drawTextRow(s, 0, w, layout.Fit(header), tcell.StyleDefault)
 
-		if h > 2 {
-			drawTextRow(s, 2, w, fmt.Sprintf("  %sEffort:%s %s%s%s", t.Dim, Reset, t.Bold, state.Levels[state.Index], Reset), tcell.StyleDefault)
+		if layout.Height > 2 {
+			drawTextRow(s, 2, w, layout.Fit(fmt.Sprintf("  %sEffort:%s %s%s%s", t.Dim, Reset, t.Bold, state.Levels[state.Index], Reset)), tcell.StyleDefault)
 		}
 
-		// Compute spacing so the meter scales to the terminal width.
+		// Compute spacing so the meter scales to the safe inner
+		// width (the meter row itself starts with two spaces).
 		n := len(state.Levels)
 		segW := 6
 		if n > 1 {
-			avail := w - 6 - n
+			avail := layout.InnerWidth() - 2 - n
 			if avail > 0 {
 				calc := avail / (n - 1)
 				if calc > 10 {
@@ -736,14 +1100,21 @@ func TcellReasoningMeter(s tcell.Screen, state *ReasoningMeterState) string {
 			}
 		}
 
-		if h > 4 {
-			drawTextRow(s, 4, w, meter.String(), tcell.StyleDefault)
+		if layout.Height > 4 {
+			drawTextRow(s, 4, w, layout.Fit(meter.String()), tcell.StyleDefault)
 		}
-		if h > 5 {
-			drawTextRow(s, 5, w, labels.String(), tcell.StyleDefault)
+		if layout.Height > 5 {
+			drawTextRow(s, 5, w, layout.Fit(labels.String()), tcell.StyleDefault)
 		}
-		if h > 7 {
-			drawTextRow(s, 7, w, fmt.Sprintf("%sLeft/Right: adjust · Space: toggle · M: model/provider · E: levels · Enter: save · Esc: cancel%s", t.Dim, Reset), tcell.StyleDefault)
+		if layout.Height > 7 {
+			hint := "Left/Right: adjust · Space: toggle · M: model/provider · E: levels · Enter: save · Esc: cancel"
+			switch {
+			case layout.Tiny:
+				hint = "←/→ adjust · Space · Enter save"
+			case layout.Compact:
+				hint = "Left/Right adjust · Space · Enter save"
+			}
+			drawTextRow(s, 7, w, layout.Fit(fmt.Sprintf("%s%s%s", t.Dim, hint, Reset)), tcell.StyleDefault)
 		}
 		s.HideCursor()
 		s.Show()
@@ -809,13 +1180,29 @@ func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
 		items := m.Settings.ByCategory(cat)
 		sort.SliceStable(items, func(i, j int) bool { return items[i].Label < items[j].Label })
 		for {
+			// Narrow the label column on mobile widths so the
+			// current value stays visible instead of being
+			// clamped away by the picker row.
+			sw, sh := s.Size()
+			layout := ComputeScreenLayout(sw, sh)
+			labelW := 28
+			switch {
+			case layout.Tiny:
+				labelW = 12
+			case layout.Compact:
+				labelW = 20
+			}
 			labels := make([]string, len(items))
 			for i, it := range items {
 				cur := vals[it.Key]
 				if cur == nil {
 					cur = it.Default
 				}
-				labels[i] = fmt.Sprintf("%-28s %v", it.Label, cur)
+				line := fmt.Sprintf("%-*s %v", labelW, clampRunes(it.Label, labelW), cur)
+				if layout.Compact {
+					line = layout.Fit(line)
+				}
+				labels[i] = line
 			}
 			iIdx := TcellPickOne(s, "Settings · "+cat, labels)
 			if iIdx < 0 {
