@@ -2106,11 +2106,15 @@ func (ap *app) switchToModel(provider, model string) {
 // the bottom (the /provider flow remains available too).
 func (ap *app) pickModel() {
 	entries := ap.buildModelPickerEntries()
-	idx := components.TcellPickModel(ap.sv.Screen, "Select model", entries)
+	idx, action := components.TcellPickModelAction(ap.sv.Screen, "Select model", entries)
 	if idx < 0 || idx >= len(entries) {
 		return
 	}
 	e := entries[idx]
+	if action == "edit" && e.Model != "" {
+		ap.editModelCapabilities(e.Model, entries)
+		return
+	}
 	switch {
 	case e.AddProvider:
 		ap.pickProviderAddNew()
@@ -2123,6 +2127,141 @@ func (ap *app) pickModel() {
 		// Picker never returns headers; defensive no-op.
 	default:
 		ap.switchToModel(e.Provider, e.Model)
+	}
+}
+
+func (ap *app) editModelCapabilities(model string, entries []components.ModelPickerEntry) {
+	rcfg, _ := config.LoadReasoningConfig()
+	ccfg, _ := config.LoadCapabilities()
+	xCfg, _ := config.LoadContextConfig()
+
+	rRule := rcfg.Models[model]
+	multimodal := ccfg.IsMultimodal(model)
+	ctxTokens := xCfg.Models[model].Context
+	if re, ok := ap.modelRegistry[model]; ok {
+		rRule = re.Reasoning
+		multimodal = re.Multimodal
+		ctxTokens = re.ContextTokens
+	}
+
+	for {
+		visionStr := "off"
+		if multimodal {
+			visionStr = "on"
+		}
+		reasonStr := "off"
+		if rRule.Enabled {
+			reasonStr = "on"
+			if rRule.Effort != "" {
+				reasonStr = rRule.Effort
+			}
+		}
+		ctxStr := "default (65K)"
+		if ctxTokens > 0 {
+			ctxStr = formatTokenCount(ctxTokens)
+		}
+		choice := components.TcellPickOne(ap.sv.Screen, "Edit model: "+model, []string{
+			fmt.Sprintf("Context window : %s", ctxStr),
+			fmt.Sprintf("Vision         : %s", visionStr),
+			fmt.Sprintf("Reasoning      : %s", reasonStr),
+			"Copy from another model…",
+			"Save & apply",
+		})
+		switch choice {
+		case 0:
+			raw, ok := components.TcellField(ap.sv.Screen, "Context window", "Tokens (e.g. 65K, 128K, 1M): ", ctxStr)
+			if ok {
+				if n, err := config.ParseContextSize(strings.TrimSpace(raw)); err == nil {
+					ctxTokens = n
+				}
+			}
+		case 1:
+			multimodal = !multimodal
+		case 2:
+			levels := rRule.EffectiveLevels()
+			opts := append([]string{"off"}, levels...)
+			li := components.TcellPickOne(ap.sv.Screen, "Reasoning effort", opts)
+			if li == 0 {
+				rRule.Enabled = false
+				rRule.Effort = ""
+			} else if li > 0 {
+				rRule.Enabled = true
+				rRule.Effort = opts[li]
+			}
+		case 3:
+			var others []string
+			seen := map[string]bool{model: true}
+			for _, e := range entries {
+				if e.Header || e.AddProvider || e.FetchModels || e.Model == "" || seen[e.Model] {
+					continue
+				}
+				seen[e.Model] = true
+				others = append(others, e.Model)
+			}
+			sort.Strings(others)
+			if len(others) == 0 {
+				continue
+			}
+			si := components.TcellPickOne(ap.sv.Screen, "Copy settings from", others)
+			if si < 0 {
+				continue
+			}
+			src := others[si]
+			rRule = rcfg.Models[src]
+			multimodal = ccfg.IsMultimodal(src)
+			ctxTokens = xCfg.Models[src].Context
+			if re, ok := ap.modelRegistry[src]; ok {
+				rRule = re.Reasoning
+				multimodal = re.Multimodal
+				ctxTokens = re.ContextTokens
+			}
+		case 4:
+			entry := remoteModelRegistryEntry{
+				Model:         model,
+				Reasoning:     rRule,
+				Multimodal:    multimodal,
+				ContextTokens: ctxTokens,
+			}
+			if ap.remote != nil {
+				ctx, cancel := context.WithTimeout(ap.ctx, 10*time.Second)
+				updated, err := ap.remote.postModelRegistry(ctx, []remoteModelRegistryEntry{entry})
+				cancel()
+				if err != nil {
+					ap.appendTranscript(fmt.Sprintf("%serror saving model %s: %v%s\n\n", dim, model, err, reset))
+					return
+				}
+				if updated != nil {
+					if ap.modelRegistry == nil {
+						ap.modelRegistry = map[string]remoteModelRegistryEntry{}
+					}
+					for _, re := range updated.Models {
+						ap.modelRegistry[re.Model] = re
+					}
+				}
+			} else {
+				rcfg.Models[model] = rRule
+				_ = config.SaveReasoningConfig(rcfg)
+				ccfg.Models[model] = config.ModelCapability{Multimodal: multimodal}
+				_ = config.SaveCapabilities(ccfg)
+				if ctxTokens > 0 {
+					mc := xCfg.Models[model]
+					mc.Context = ctxTokens
+					xCfg.Models[model] = mc
+					_ = config.SaveContextConfig(xCfg)
+				}
+				if model == ap.opts.Agent.Model() {
+					if rRule.Enabled && rRule.Effort != "" {
+						ap.opts.Agent.SetReasoningEffort(rRule.Effort)
+					} else {
+						ap.opts.Agent.SetReasoningEffort("")
+					}
+				}
+			}
+			ap.appendTranscript(fmt.Sprintf("  %s·%s Updated %s%s%s\n", ap.theme.Dim, reset, ap.theme.Accent, model, reset))
+			return
+		default:
+			return
+		}
 	}
 }
 

@@ -379,6 +379,13 @@ func visibleModelRows(entries []ModelPickerEntry, q string) []int {
 // selectable row), skips headers while navigating, and returns the
 // index into entries of the chosen row (-1 on cancel/no match).
 func TcellPickModel(s tcell.Screen, title string, entries []ModelPickerEntry) int {
+	idx, _ := TcellPickModelAction(s, title, entries)
+	return idx
+}
+
+// TcellPickModelAction is like TcellPickModel but also supports pressing
+// Ctrl+E on a highlighted model to return action="edit".
+func TcellPickModelAction(s tcell.Screen, title string, entries []ModelPickerEntry) (int, string) {
 	selected := -1
 	for i, e := range entries {
 		if e.Header {
@@ -393,7 +400,7 @@ func TcellPickModel(s tcell.Screen, title string, entries []ModelPickerEntry) in
 		}
 	}
 	if selected < 0 {
-		return -1
+		return -1, "cancel"
 	}
 	var query []rune
 
@@ -495,12 +502,19 @@ func TcellPickModel(s tcell.Screen, title string, entries []ModelPickerEntry) in
 				drawTextRow(s, y, w, fmt.Sprintf(" %s(%d more ...)%s", t.Dim, rem, Reset), tcell.StyleDefault)
 			}
 		}
+		if h > 1 {
+			hint := "Enter: use · Ctrl+E: edit model · Esc: cancel"
+			if layout.Compact {
+				hint = "Enter · ^E: edit · Esc"
+			}
+			drawTextRow(s, h-1, w, layout.Fit(fmt.Sprintf(" %s%s%s", t.Dim, hint, Reset)), tcell.StyleDefault)
+		}
 		s.HideCursor()
 		s.Show()
 
 		ev := pollOverlayEvent(s)
 		if ev == nil { // ctx cancelled (SIGINT): abort so Run can restore the terminal
-			return -1
+			return -1, "cancel"
 		}
 		switch e := ev.(type) {
 		case *tcell.EventResize:
@@ -515,18 +529,22 @@ func TcellPickModel(s tcell.Screen, title string, entries []ModelPickerEntry) in
 				move(1)
 			case btns&tcell.Button1 != 0 && clickY >= 1:
 				if ri := start + (clickY - 1); ri >= 0 && ri < len(rows) && !entries[rows[ri]].Header {
-					return rows[ri]
+					return rows[ri], "select"
 				}
 			}
 		case *tcell.EventKey:
 			switch e.Key() {
 			case tcell.KeyEscape, tcell.KeyCtrlC:
-				return -1
+				return -1, "cancel"
+			case tcell.KeyCtrlE:
+				if selected >= 0 && selected < len(entries) && entries[selected].Model != "" {
+					return selected, "edit"
+				}
 			case tcell.KeyEnter:
 				if selected < 0 {
-					return -1
+					return -1, "cancel"
 				}
-				return selected
+				return selected, "select"
 			case tcell.KeyUp:
 				move(-1)
 			case tcell.KeyDown:
