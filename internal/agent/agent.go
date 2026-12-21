@@ -510,7 +510,7 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 
 func isRetryable(err error) bool {
 	s := err.Error()
-	for _, code := range []string{"(400)", "(401)", "(403)", "(404)", "status code: 400", "status code: 401", "status code: 403", "status code: 404"} {
+	for _, code := range []string{"(400)", "(401)", "(403)", "(404)", "status code: 400", "status code: 401", "status code: 403", "status code: 404", "x509:", "certificate signed by unknown authority", "tls: failed to verify certificate"} {
 		if strings.Contains(s, code) {
 			return false
 		}

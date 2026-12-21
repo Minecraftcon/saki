@@ -39,6 +39,13 @@ type ToolCall struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+	// ThoughtSignature is the opaque, encrypted thought signature some
+	// providers (Gemini 3.x, OpenAI-compatible endpoint:
+	// extra_content.google.thought_signature; native API:
+	// part.thoughtSignature) attach to tool calls. It must be preserved
+	// and echoed back verbatim in subsequent turns or the provider
+	// rejects the request ("missing thought signature").
+	ThoughtSignature string `json:"thought_signature,omitempty"`
 }
 
 // ToolDef describes a tool exposed to the model.

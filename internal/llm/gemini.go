@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"saki/internal/netx"
 )
 
 func init() {
@@ -32,7 +34,7 @@ func NewGeminiProvider(apiKey, baseURL string) *GeminiProvider {
 	return &GeminiProvider{
 		apiKey:  apiKey,
 		baseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: 120 * time.Second},
+		client:  netx.Client(120 * time.Second),
 	}
 }
 
@@ -40,8 +42,9 @@ func (p *GeminiProvider) Name() string { return "gemini" }
 
 func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	type gemPart struct {
-		Text         string `json:"text,omitempty"`
-		FunctionCall *struct {
+		Text             string `json:"text,omitempty"`
+		ThoughtSignature string `json:"thoughtSignature,omitempty"`
+		FunctionCall     *struct {
 			Name string          `json:"name"`
 			Args json.RawMessage `json:"args"`
 		} `json:"functionCall,omitempty"`
@@ -87,6 +90,7 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 		}
 		for _, tc := range m.ToolCalls {
 			parts = append(parts, gemPart{
+				ThoughtSignature: tc.ThoughtSignature,
 				FunctionCall: &struct {
 					Name string          `json:"name"`
 					Args json.RawMessage `json:"args"`
@@ -162,9 +166,10 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 		}
 		if part.FunctionCall != nil {
 			out.ToolCalls = append(out.ToolCalls, ToolCall{
-				ID:        fmt.Sprintf("call_%d", i),
-				Name:      part.FunctionCall.Name,
-				Arguments: part.FunctionCall.Args,
+				ID:               fmt.Sprintf("call_%d", i),
+				Name:             part.FunctionCall.Name,
+				Arguments:        part.FunctionCall.Args,
+				ThoughtSignature: part.ThoughtSignature,
 			})
 		}
 	}

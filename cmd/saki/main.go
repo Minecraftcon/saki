@@ -10,13 +10,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"saki/internal/agent"
 	"saki/internal/cli"
 	"saki/internal/config"
 	"saki/internal/llm"
+	"saki/internal/netx"
 	"saki/internal/server"
 	"saki/internal/skills"
 	"saki/internal/target"
@@ -24,6 +27,45 @@ import (
 )
 
 const version = "0.1.0"
+
+// ensureDaemon returns the URL of a healthy saki daemon, starting one
+// in the background if needed. The TUI then runs as a thin client of
+// that daemon (see tui.Options.ServerURL). Returns "" on failure, in
+// which case the TUI falls back to direct in-process mode.
+func ensureDaemon(cfg config.Config, targetDir, provider, model, baseURL, httpURL, mcpCmd string) string {
+	if st, err := server.LoadDaemonState(); err == nil && server.DaemonHealthy(st) {
+		return st.URL
+	}
+	args := []string{
+		"--target", targetDir,
+		"--provider", provider,
+		"--model", model,
+		"--host", cfg.Host,
+		"--port", strconv.Itoa(cfg.Port),
+	}
+	if baseURL != "" {
+		args = append(args, "--base-url", baseURL)
+	}
+	if httpURL != "" {
+		args = append(args, "--http", httpURL)
+	}
+	if mcpCmd != "" {
+		args = append(args, "--mcp", mcpCmd)
+	}
+	st, err := server.StartDaemon(cfg.Host, cfg.Port, args)
+	if err != nil {
+		log.Printf("daemon: start failed (%v); running TUI direct", err)
+		return ""
+	}
+	for i := 0; i < 30; i++ {
+		if server.DaemonHealthy(st) {
+			return st.URL
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	log.Printf("daemon: started (pid %d) but not healthy yet; TUI will retry on use", st.PID)
+	return st.URL
+}
 
 // stdinOutsideWriteApprover is the passive-mode (saki run) human-in-the-loop
 // approver for outside-workspace writes: the same four choices as the TUI
@@ -72,6 +114,10 @@ func main() {
 		daemon     bool
 		unsafeFlag bool
 		continueID string
+		iface      string
+		dns        string
+		serverURL  string
+		direct     bool
 	)
 
 	fs := flag.NewFlagSet("saki", flag.ExitOnError)
@@ -86,6 +132,10 @@ func main() {
 	fs.BoolVar(&verbose, "v", false, "Verbose tool call output")
 	fs.BoolVar(&daemon, "daemon", false, "Run saki serve in the background")
 	fs.BoolVar(&unsafeFlag, "unsafe", false, "UNSAFE: disable workspace scoping + human-in-the-loop; agent may read/write any path (env SAKI_UNSAFE)")
+	fs.StringVar(&iface, "interface", cfg.Interface, "Egress network interface for outbound API calls")
+	fs.StringVar(&dns, "dns", cfg.DNS, "DNS servers for outbound calls (comma-separated, overrides system resolvers)")
+	fs.StringVar(&serverURL, "server", cfg.ServerURL, "saki serve daemon URL for TUI backend operations (e.g. http://127.0.0.1:8080)")
+	fs.BoolVar(&direct, "direct", false, "run the TUI in-process (no daemon); also via SAKI_NO_DAEMON=1")
 	fs.StringVar(&continueID, "c", "", "Continue a saved session by ID")
 	fs.StringVar(&continueID, "continue", "", "Continue a saved session by ID")
 	fs.Usage = func() {
@@ -101,6 +151,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  SAKI_TARGET     Local directory target\n")
 		fmt.Fprintf(os.Stderr, "  SAKI_PORT       HTTP server port\n")
 		fmt.Fprintf(os.Stderr, "  SAKI_UNSAFE     1/true/yes/on = --unsafe (disable HIL + workspace scoping)\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_INTERFACE  Egress network interface (e.g. tun0) for outbound API calls\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_DNS        DNS servers (comma-separated) for outbound calls\n")
+		fmt.Fprintf(os.Stderr, "  SAKI_SERVER_URL saki serve daemon URL for TUI backend operations\n")
 	}
 
 	cmd := "tui"
@@ -148,6 +201,28 @@ func main() {
 		}
 		return
 	}
+
+	// Egress interface: validate early so a typo fails fast instead of
+	// timing out on every API call, and export it for the provider /
+	// target constructors that read it via netx.
+	if iface == "" {
+		iface = os.Getenv("SAKI_INTERFACE")
+	}
+	if err := netx.Validate(iface); err != nil {
+		log.Fatalf("interface: %v", err)
+	}
+	if iface != "" {
+		_ = os.Setenv("SAKI_INTERFACE", iface)
+	}
+	cfg.Interface = iface
+	if dns == "" {
+		dns = os.Getenv("SAKI_DNS")
+	}
+	if dns != "" {
+		_ = os.Setenv("SAKI_DNS", dns)
+	}
+	cfg.DNS = dns
+	cfg.ServerURL = serverURL
 
 	cfg.Target = targetDir
 	cfg.Provider = provider
@@ -283,7 +358,11 @@ func main() {
 		}
 		addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 		srv := server.New(ag)
-		log.Printf("saki %s listening on http://%s (provider=%s model=%s target=%s)", version, addr, cfg.Provider, cfg.Model, cfg.Target)
+		suffix := ""
+		if cfg.Host == "127.0.0.1" || cfg.Host == "localhost" || cfg.Host == "::1" {
+			suffix = " (loopback only; use --host 0.0.0.0 for LAN access)"
+		}
+		log.Printf("saki %s listening on http://%s (provider=%s model=%s target=%s)%s", version, addr, cfg.Provider, cfg.Model, cfg.Target, suffix)
 		httpSrv := &http.Server{Addr: addr, Handler: srv}
 		go func() {
 			<-ctx.Done()
@@ -305,6 +384,14 @@ func main() {
 			log.Fatalf("run: %v", err)
 		}
 	case "tui":
+		// Thin-client by default: plain `saki` attaches to (or
+		// auto-starts) the serve daemon and only renders; the
+		// daemon applies. --direct / SAKI_NO_DAEMON=1 opts back
+		// into the legacy in-process mode. `saki serve` is always
+		// daemon-only and never starts a TUI.
+		if cfg.ServerURL == "" && !direct && os.Getenv("SAKI_NO_DAEMON") == "" {
+			cfg.ServerURL = ensureDaemon(cfg, targetDir, provider, model, baseURL, httpURL, mcpCmd)
+		}
 		if err := tui.Run(ctx, tui.Options{
 			Agent:     ag,
 			Models:    modelsCfg,
@@ -312,6 +399,7 @@ func main() {
 			BaseURL:   cfg.BaseURL,
 			Verbose:   verbose,
 			SessionID: continueID,
+			ServerURL: cfg.ServerURL,
 		}); err != nil {
 			log.Fatalf("tui: %v", err)
 		}

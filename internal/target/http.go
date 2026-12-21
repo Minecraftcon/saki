@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"saki/internal/llm"
+	"saki/internal/netx"
 )
 
 // HTTPTarget allows saki to call custom HTTP/REST endpoints & webhooks.
@@ -25,7 +26,7 @@ func NewHTTPTarget(name, baseURL string) *HTTPTarget {
 	return &HTTPTarget{
 		name:    name,
 		baseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: 30 * time.Second},
+		client:  netx.Client(30 * time.Second),
 	}
 }
 

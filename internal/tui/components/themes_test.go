@@ -235,3 +235,107 @@ func TestReloadCustomThemesFromConfigDir(t *testing.T) {
 		t.Errorf("ThemeNames missing my-theme: %v", ThemeNames())
 	}
 }
+
+// Built-ins carry explicit model/user text colors: model text is the
+// Accent lightened halfway toward Bold (raw accent read too dark for
+// output text), user text tracks Bold. They are separate fields even
+// where the values coincide (default's greys).
+func TestBuiltinsSeparateModelUserText(t *testing.T) {
+	for _, th := range Themes[:5] {
+		if want := lightenModelText(th.AccentRGB, th.BoldRGB); th.ModelTextRGB != want {
+			t.Errorf("%s: ModelTextRGB = %v, want lightened accent %v", th.Name, th.ModelTextRGB, want)
+		}
+		if th.UserTextRGB != th.BoldRGB {
+			t.Errorf("%s: UserTextRGB = %v, want BoldRGB %v", th.Name, th.UserTextRGB, th.BoldRGB)
+		}
+		if th.ModelText == "" || th.UserText == "" {
+			t.Errorf("%s: ModelText/UserText ANSI must be set explicitly", th.Name)
+		}
+		if th.ModelTextColor() != th.ModelTextRGB || th.UserTextColor() != th.UserTextRGB {
+			t.Errorf("%s: resolved colors don't match explicit values", th.Name)
+		}
+	}
+	nord := ThemeByName("nord")
+	if nord.ModelTextRGB == nord.UserTextRGB {
+		t.Error("nord: model and user text colors should differ")
+	}
+	def := ThemeByName("default")
+	if def.ModelTextRGB != def.UserTextRGB {
+		t.Error("default: model and user text are explicitly the same grey")
+	}
+}
+
+const themeBaseJSON = `{
+  "name": "test-theme",
+  "grad_from": "#101010", "grad_to": "#202020",
+  "dim": "#303030", "bold": "#445566", "accent": "#112233", "error": "#ff0000"
+}`
+
+func TestParseThemeFileModelUserFallbacks(t *testing.T) {
+	bold := RGB{0x44, 0x55, 0x66}
+
+	// Omitted: model falls back to accent lightened halfway toward
+	// bold, user falls back to bold.
+	th, err := ParseThemeFile([]byte(themeBaseJSON), Themes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantModel := RGB{42, 59, 76} // blend(#112233, #445566, 0.5), truncated per channel
+	if th.ModelTextRGB != wantModel || th.UserTextColor() != bold {
+		t.Errorf("fallbacks = model %v user %v, want lightened accent %v bold %v", th.ModelTextRGB, th.UserTextColor(), wantModel, bold)
+	}
+
+	// Only model_text defined: user still falls back to bold.
+	withModel := `{"name":"t2","grad_from":"#101010","grad_to":"#202020","dim":"#303030","bold":"#445566","accent":"#112233","error":"#ff0000","model_text":"#aabbcc"}`
+	th, err = ParseThemeFile([]byte(withModel), Themes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.ModelTextRGB != (RGB{0xaa, 0xbb, 0xcc}) {
+		t.Errorf("ModelTextRGB = %v, want explicit #aabbcc", th.ModelTextRGB)
+	}
+	if th.UserTextColor() != bold {
+		t.Errorf("UserTextColor = %v, want fallback bold %v", th.UserTextColor(), bold)
+	}
+
+	// Same color explicitly defined twice is allowed.
+	same := `{"name":"t3","grad_from":"#101010","grad_to":"#202020","dim":"#303030","bold":"#445566","accent":"#112233","error":"#ff0000","model_text":"#aabbcc","user_text":"#aabbcc"}`
+	th, err = ParseThemeFile([]byte(same), Themes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.ModelTextRGB != (RGB{0xaa, 0xbb, 0xcc}) || th.UserTextRGB != (RGB{0xaa, 0xbb, 0xcc}) {
+		t.Errorf("same-twice = model %v user %v, want both #aabbcc", th.ModelTextRGB, th.UserTextRGB)
+	}
+}
+
+func TestMarkdownUsesModelTextColor(t *testing.T) {
+	th := ThemeByName("nord")
+	th.ModelTextRGB = RGB{1, 2, 3}
+	th.UserTextRGB = RGB{9, 9, 9}
+	cfg := glamourStyleForTheme(th)
+	if cfg.Document.Color == nil || *cfg.Document.Color != "#010203" {
+		t.Errorf("Document.Color = %v, want #010203 (model text)", cfg.Document.Color)
+	}
+	if cfg.LinkText.Color == nil || *cfg.LinkText.Color != "#010203" {
+		t.Errorf("LinkText.Color = %v, want #010203 (model text)", cfg.LinkText.Color)
+	}
+}
+
+func TestUserTextANSIFallbacks(t *testing.T) {
+	// Explicit ANSI wins.
+	th := Theme{UserText: "\033[31m", UserTextRGB: RGB{1, 2, 3}, BoldRGB: RGB{4, 5, 6}}
+	if got := th.UserTextANSI(); got != "\033[31m" {
+		t.Errorf("UserTextANSI = %q, want explicit", got)
+	}
+	// RGB (explicit or bold fallback) renders as truecolor fg.
+	th = Theme{BoldRGB: RGB{4, 5, 6}}
+	if got := th.UserTextANSI(); got != "\033[38;2;4;5;6m" {
+		t.Errorf("UserTextANSI = %q, want truecolor of BoldRGB", got)
+	}
+	// Nothing set: Accent ANSI.
+	th = Theme{Accent: "\033[37m"}
+	if got := th.UserTextANSI(); got != "\033[37m" {
+		t.Errorf("UserTextANSI = %q, want Accent fallback", got)
+	}
+}

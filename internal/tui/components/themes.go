@@ -45,20 +45,99 @@ func Gradient(text string, from, to RGB) string {
 
 // Theme defines foreground component colors and a gradient pair (never alters terminal background).
 type Theme struct {
-	Name      string
-	Base      tcell.Style
-	GradFrom  RGB
-	GradTo    RGB
-	Dim       string
-	Bold      string
-	Accent    string
+	Name     string
+	Base     tcell.Style
+	GradFrom RGB
+	GradTo   RGB
+	Dim      string
+	Bold     string
+	Accent   string
+	// ModelText/UserText are the (separate) foreground colors for
+	// model-generated text and user-typed text in the transcript.
+	// Empty/zero falls back to Accent (model) / Bold (user) — see
+	// ModelTextColor/UserTextANSI.
+	ModelText string
+	UserText  string
 	Border    string
 	Error     string
 	DiffAddFg string
 	DiffAddBg string
 	DiffDelFg string
 	DiffDelBg string
-	Glamour   string
+	// Glamour names the glamour base style for markdown rendering.
+	// "original" is special: the untouched glamour dark style config,
+	// with no palette recoloring or chroma override applied.
+	Glamour string
+	// ChromaStyle is the syntax-highlighting style (github.com/alecthomas/chroma)
+	// used for markdown code blocks. Empty = resolve by theme name in the
+	// chroma registry, else the default theme's style.
+	ChromaStyle string
+	// Raw RGB values behind Dim/Bold/Accent/Error/Border, for renderers
+	// that need colors rather than ANSI strings (glamour markdown).
+	DimRGB    RGB
+	BoldRGB   RGB
+	AccentRGB RGB
+	// ModelTextRGB/UserTextRGB are the raw values behind
+	// ModelText/UserText; zero means "fall back" (AccentRGB for
+	// model text, BoldRGB for user text).
+	ModelTextRGB RGB
+	UserTextRGB  RGB
+	ErrorRGB     RGB
+	BorderRGB    RGB
+}
+
+// blendRGB mixes a toward b by amt (0 = a, 1 = b).
+func blendRGB(a, b RGB, amt float64) RGB {
+	mix := func(x, y int) int { return int(float64(x) + (float64(y)-float64(x))*amt) }
+	return RGB{mix(a.R, b.R), mix(a.G, b.G), mix(a.B, b.B)}
+}
+
+// lightenModelText lightens a model-text color by blending it halfway
+// toward the theme's bold (near-white) color — model output read
+// noticeably darker than user text when it used the raw accent.
+func lightenModelText(accent, bold RGB) RGB {
+	if bold == (RGB{}) {
+		bold = RGB{255, 255, 255}
+	}
+	return blendRGB(accent, bold, 0.5)
+}
+
+// ModelTextColor returns the effective model-text color: the theme's
+// explicit ModelTextRGB if set, else AccentRGB lightened halfway
+// toward BoldRGB, else GradFrom.
+func (t Theme) ModelTextColor() RGB {
+	if t.ModelTextRGB != (RGB{}) {
+		return t.ModelTextRGB
+	}
+	if t.AccentRGB != (RGB{}) {
+		return lightenModelText(t.AccentRGB, t.BoldRGB)
+	}
+	return t.GradFrom
+}
+
+// UserTextColor returns the effective user-text color: the theme's
+// explicit UserTextRGB if set, else BoldRGB, else AccentRGB.
+func (t Theme) UserTextColor() RGB {
+	if t.UserTextRGB != (RGB{}) {
+		return t.UserTextRGB
+	}
+	if t.BoldRGB != (RGB{}) {
+		return t.BoldRGB
+	}
+	return t.AccentRGB
+}
+
+// UserTextANSI returns the effective user-text ANSI sequence: the
+// explicit UserText if set, else the truecolor form of
+// UserTextColor, else Accent.
+func (t Theme) UserTextANSI() string {
+	if t.UserText != "" {
+		return t.UserText
+	}
+	if c := t.UserTextColor(); c != (RGB{}) {
+		return fgANSI(c)
+	}
+	return t.Accent
 }
 
 // Gradient applies this theme's gradient to text.
@@ -68,84 +147,134 @@ func (t Theme) Gradient(text string) string {
 
 var Themes = []Theme{
 	{
-		Name:      "default",
-		Base:      tcell.StyleDefault,
-		GradFrom:  RGB{220, 220, 220},
-		GradTo:    RGB{140, 140, 140},
-		Dim:       "\033[2m",
-		Bold:      "\033[1m",
-		Accent:    "\033[37m",
-		Border:    "\033[2m",
-		Error:     "\033[31m",
-		DiffAddFg: "\033[38;2;166;227;161m",
-		DiffAddBg: "\033[48;2;24;42;28m",
-		DiffDelFg: "\033[38;2;243;139;168m",
-		DiffDelBg: "\033[48;2;48;24;30m",
-		Glamour:   "dark",
+		Name:         "default",
+		Base:         tcell.StyleDefault,
+		GradFrom:     RGB{220, 220, 220},
+		GradTo:       RGB{140, 140, 140},
+		Dim:          "\033[2m",
+		Bold:         "\033[1m",
+		Accent:       "\033[37m",
+		ModelText:    "\033[37m",
+		UserText:     "\033[37m",
+		Border:       "\033[2m",
+		Error:        "\033[31m",
+		DiffAddFg:    "\033[38;2;166;227;161m",
+		DiffAddBg:    "\033[48;2;24;42;28m",
+		DiffDelFg:    "\033[38;2;243;139;168m",
+		DiffDelBg:    "\033[48;2;48;24;30m",
+		Glamour:      "original",
+		ChromaStyle:  "github-dark",
+		DimRGB:       RGB{140, 140, 140},
+		BoldRGB:      RGB{220, 220, 220},
+		AccentRGB:    RGB{220, 220, 220},
+		ModelTextRGB: RGB{220, 220, 220},
+		UserTextRGB:  RGB{220, 220, 220},
+		ErrorRGB:     RGB{229, 80, 80},
+		BorderRGB:    RGB{140, 140, 140},
 	},
 	{
-		Name:      "warm-mono",
-		Base:      tcell.StyleDefault,
-		GradFrom:  RGB{245, 228, 196},
-		GradTo:    RGB{180, 148, 112},
-		Dim:       "\033[38;2;150;142;130m",
-		Bold:      "\033[1;38;2;247;242;232m",
-		Accent:    "\033[38;2;214;186;148m",
-		Border:    "\033[38;2;120;112;100m",
-		Error:     "\033[38;2;214;110;106m",
-		DiffAddFg: "\033[38;2;190;204;168m",
-		DiffAddBg: "\033[48;2;36;38;28m",
-		DiffDelFg: "\033[38;2;218;144;132m",
-		DiffDelBg: "\033[48;2;44;30;26m",
-		Glamour:   "dark",
+		Name:         "warm-mono",
+		Base:         tcell.StyleDefault,
+		GradFrom:     RGB{245, 228, 196},
+		GradTo:       RGB{180, 148, 112},
+		Dim:          "\033[38;2;150;142;130m",
+		Bold:         "\033[1;38;2;247;242;232m",
+		Accent:       "\033[38;2;214;186;148m",
+		ModelText:    "\033[38;2;230;214;190m",
+		UserText:     "\033[38;2;247;242;232m",
+		Border:       "\033[38;2;120;112;100m",
+		Error:        "\033[38;2;214;110;106m",
+		DiffAddFg:    "\033[38;2;190;204;168m",
+		DiffAddBg:    "\033[48;2;36;38;28m",
+		DiffDelFg:    "\033[38;2;218;144;132m",
+		DiffDelBg:    "\033[48;2;44;30;26m",
+		Glamour:      "dark",
+		ChromaStyle:  "gruvbox",
+		DimRGB:       RGB{150, 142, 130},
+		BoldRGB:      RGB{247, 242, 232},
+		AccentRGB:    RGB{214, 186, 148},
+		ModelTextRGB: RGB{230, 214, 190},
+		UserTextRGB:  RGB{247, 242, 232},
+		ErrorRGB:     RGB{214, 110, 106},
+		BorderRGB:    RGB{120, 112, 100},
 	},
 	{
-		Name:      "nord",
-		Base:      tcell.StyleDefault,
-		GradFrom:  RGB{136, 192, 208},
-		GradTo:    RGB{129, 161, 193},
-		Dim:       "\033[38;2;120;140;166m",
-		Bold:      "\033[1;38;2;229;233;240m",
-		Accent:    "\033[38;2;136;192;208m",
-		Border:    "\033[38;2;94;129;172m",
-		Error:     "\033[38;2;191;97;106m",
-		DiffAddFg: "\033[38;2;163;190;140m",
-		DiffAddBg: "\033[48;2;36;46;38m",
-		DiffDelFg: "\033[38;2;191;97;106m",
-		DiffDelBg: "\033[48;2;50;34;38m",
-		Glamour:   "dark",
+		Name:         "nord",
+		Base:         tcell.StyleDefault,
+		GradFrom:     RGB{136, 192, 208},
+		GradTo:       RGB{129, 161, 193},
+		Dim:          "\033[38;2;120;140;166m",
+		Bold:         "\033[1;38;2;229;233;240m",
+		Accent:       "\033[38;2;136;192;208m",
+		ModelText:    "\033[38;2;182;212;224m",
+		UserText:     "\033[38;2;229;233;240m",
+		Border:       "\033[38;2;94;129;172m",
+		Error:        "\033[38;2;191;97;106m",
+		DiffAddFg:    "\033[38;2;163;190;140m",
+		DiffAddBg:    "\033[48;2;36;46;38m",
+		DiffDelFg:    "\033[38;2;191;97;106m",
+		DiffDelBg:    "\033[48;2;50;34;38m",
+		Glamour:      "dark",
+		ChromaStyle:  "nord",
+		DimRGB:       RGB{120, 140, 166},
+		BoldRGB:      RGB{229, 233, 240},
+		AccentRGB:    RGB{136, 192, 208},
+		ModelTextRGB: RGB{182, 212, 224},
+		UserTextRGB:  RGB{229, 233, 240},
+		ErrorRGB:     RGB{191, 97, 106},
+		BorderRGB:    RGB{94, 129, 172},
 	},
 	{
-		Name:      "catppuccin",
-		Base:      tcell.StyleDefault,
-		GradFrom:  RGB{203, 166, 247},
-		GradTo:    RGB{137, 180, 250},
-		Dim:       "\033[38;2;147;153;178m",
-		Bold:      "\033[1;38;2;245;224;220m",
-		Accent:    "\033[38;2;137;180;250m",
-		Border:    "\033[38;2;116;199;236m",
-		Error:     "\033[38;2;243;139;168m",
-		DiffAddFg: "\033[38;2;166;227;161m",
-		DiffAddBg: "\033[48;2;30;44;38m",
-		DiffDelFg: "\033[38;2;243;139;168m",
-		DiffDelBg: "\033[48;2;52;28;40m",
-		Glamour:   "dark",
+		Name:         "catppuccin",
+		Base:         tcell.StyleDefault,
+		GradFrom:     RGB{203, 166, 247},
+		GradTo:       RGB{137, 180, 250},
+		Dim:          "\033[38;2;147;153;178m",
+		Bold:         "\033[1;38;2;245;224;220m",
+		Accent:       "\033[38;2;137;180;250m",
+		ModelText:    "\033[38;2;191;202;235m",
+		UserText:     "\033[38;2;245;224;220m",
+		Border:       "\033[38;2;116;199;236m",
+		Error:        "\033[38;2;243;139;168m",
+		DiffAddFg:    "\033[38;2;166;227;161m",
+		DiffAddBg:    "\033[48;2;30;44;38m",
+		DiffDelFg:    "\033[38;2;243;139;168m",
+		DiffDelBg:    "\033[48;2;52;28;40m",
+		Glamour:      "dark",
+		ChromaStyle:  "catppuccin-mocha",
+		DimRGB:       RGB{147, 153, 178},
+		BoldRGB:      RGB{245, 224, 220},
+		AccentRGB:    RGB{137, 180, 250},
+		ModelTextRGB: RGB{191, 202, 235},
+		UserTextRGB:  RGB{245, 224, 220},
+		ErrorRGB:     RGB{243, 139, 168},
+		BorderRGB:    RGB{116, 199, 236},
 	},
 	{
-		Name:      "ember",
-		Base:      tcell.StyleDefault,
-		GradFrom:  RGB{250, 179, 135},
-		GradTo:    RGB{243, 139, 168},
-		Dim:       "\033[38;2;156;134;126m",
-		Bold:      "\033[1;38;2;255;236;224m",
-		Accent:    "\033[38;2;250;179;135m",
-		Border:    "\033[38;2;196;118;108m",
-		Error:     "\033[38;2;235;90;110m",
-		DiffAddFg: "\033[38;2;198;218;154m",
-		DiffAddBg: "\033[48;2;40;40;26m",
-		DiffDelFg: "\033[38;2;243;139;168m",
-		DiffDelBg: "\033[48;2;54;26;32m",
-		Glamour:   "dark",
+		Name:         "ember",
+		Base:         tcell.StyleDefault,
+		GradFrom:     RGB{250, 179, 135},
+		GradTo:       RGB{243, 139, 168},
+		Dim:          "\033[38;2;156;134;126m",
+		Bold:         "\033[1;38;2;255;236;224m",
+		Accent:       "\033[38;2;250;179;135m",
+		ModelText:    "\033[38;2;252;207;179m",
+		UserText:     "\033[38;2;255;236;224m",
+		Border:       "\033[38;2;196;118;108m",
+		Error:        "\033[38;2;235;90;110m",
+		DiffAddFg:    "\033[38;2;198;218;154m",
+		DiffAddBg:    "\033[48;2;40;40;26m",
+		DiffDelFg:    "\033[38;2;243;139;168m",
+		DiffDelBg:    "\033[48;2;54;26;32m",
+		Glamour:      "dark",
+		ChromaStyle:  "dracula",
+		DimRGB:       RGB{156, 134, 126},
+		BoldRGB:      RGB{255, 236, 224},
+		AccentRGB:    RGB{250, 179, 135},
+		ModelTextRGB: RGB{252, 207, 179},
+		UserTextRGB:  RGB{255, 236, 224},
+		ErrorRGB:     RGB{235, 90, 110},
+		BorderRGB:    RGB{196, 118, 108},
 	},
 }
 
@@ -238,19 +367,29 @@ func ReloadCustomThemes() ([]Theme, error) {
 // colors are required; the four diff colors are optional and fall back to
 // the "default" theme individually.
 type themeFile struct {
-	Name      string          `json:"name"`
-	GradFrom  json.RawMessage `json:"grad_from"`
-	GradTo    json.RawMessage `json:"grad_to"`
-	Dim       json.RawMessage `json:"dim"`
-	Bold      json.RawMessage `json:"bold"`
-	Accent    json.RawMessage `json:"accent"`
-	Error     json.RawMessage `json:"error"`
-	Border    json.RawMessage `json:"border,omitempty"` // optional; defaults to dim
+	Name     string          `json:"name"`
+	GradFrom json.RawMessage `json:"grad_from"`
+	GradTo   json.RawMessage `json:"grad_to"`
+	Dim      json.RawMessage `json:"dim"`
+	Bold     json.RawMessage `json:"bold"`
+	Accent   json.RawMessage `json:"accent"`
+	Error    json.RawMessage `json:"error"`
+	Border   json.RawMessage `json:"border,omitempty"` // optional; defaults to dim
+	// ModelText/UserText optionally override the model- and user-text
+	// colors independently. Omitted model_text falls back to accent
+	// lightened halfway toward bold (output text reads too dark at
+	// the raw accent on small screens), omitted user_text falls back
+	// to bold. Defining both with the same color explicitly is allowed.
+	ModelText json.RawMessage `json:"model_text,omitempty"`
+	UserText  json.RawMessage `json:"user_text,omitempty"`
 	DiffAddFg json.RawMessage `json:"diff_add_fg,omitempty"`
 	DiffAddBg json.RawMessage `json:"diff_add_bg,omitempty"`
 	DiffDelFg json.RawMessage `json:"diff_del_fg,omitempty"`
 	DiffDelBg json.RawMessage `json:"diff_del_bg,omitempty"`
 	Glamour   string          `json:"glamour,omitempty"`
+	// ChromaStyle optionally names a chroma syntax style for code
+	// blocks; empty resolves by theme name, else the default theme's.
+	ChromaStyle string `json:"chroma_style,omitempty"`
 }
 
 // ParseThemeFile parses one custom-theme JSON document. fallback supplies
@@ -318,11 +457,28 @@ func ParseThemeFile(data []byte, fallback Theme) (Theme, error) {
 		}
 	}
 
+	// Model/user text colors: explicitly defined values win (even if
+	// both are the same color); omitted ones fall back to accent/bold.
+	modelTextRGB := lightenModelText(colors["accent"], colors["bold"])
+	if c, set, err := parseThemeColor(f.ModelText); err != nil {
+		return Theme{}, fmt.Errorf("theme %q: model_text: %w", name, err)
+	} else if set {
+		modelTextRGB = c
+	}
+	userTextRGB := colors["bold"]
+	if c, set, err := parseThemeColor(f.UserText); err != nil {
+		return Theme{}, fmt.Errorf("theme %q: user_text: %w", name, err)
+	} else if set {
+		userTextRGB = c
+	}
+
 	border := fgANSI(colors["dim"])
+	borderRGB := colors["dim"]
 	if c, set, err := parseThemeColor(f.Border); err != nil {
 		return Theme{}, fmt.Errorf("theme %q: border: %w", name, err)
 	} else if set {
 		border = fgANSI(c)
+		borderRGB = c
 	}
 
 	glamour := strings.TrimSpace(f.Glamour)
@@ -330,20 +486,30 @@ func ParseThemeFile(data []byte, fallback Theme) (Theme, error) {
 		glamour = "dark"
 	}
 	return Theme{
-		Name:      name,
-		Base:      tcell.StyleDefault,
-		GradFrom:  colors["grad_from"],
-		GradTo:    colors["grad_to"],
-		Dim:       fgANSI(colors["dim"]),
-		Bold:      fgBoldANSI(colors["bold"]),
-		Accent:    fgANSI(colors["accent"]),
-		Border:    border,
-		Error:     fgANSI(colors["error"]),
-		DiffAddFg: diff["diff_add_fg"],
-		DiffAddBg: diff["diff_add_bg"],
-		DiffDelFg: diff["diff_del_fg"],
-		DiffDelBg: diff["diff_del_bg"],
-		Glamour:   glamour,
+		Name:         name,
+		Base:         tcell.StyleDefault,
+		GradFrom:     colors["grad_from"],
+		GradTo:       colors["grad_to"],
+		Dim:          fgANSI(colors["dim"]),
+		Bold:         fgBoldANSI(colors["bold"]),
+		Accent:       fgANSI(colors["accent"]),
+		ModelText:    fgANSI(modelTextRGB),
+		UserText:     fgANSI(userTextRGB),
+		Border:       border,
+		Error:        fgANSI(colors["error"]),
+		DiffAddFg:    diff["diff_add_fg"],
+		DiffAddBg:    diff["diff_add_bg"],
+		DiffDelFg:    diff["diff_del_fg"],
+		DiffDelBg:    diff["diff_del_bg"],
+		Glamour:      glamour,
+		ChromaStyle:  strings.TrimSpace(f.ChromaStyle),
+		DimRGB:       colors["dim"],
+		BoldRGB:      colors["bold"],
+		AccentRGB:    colors["accent"],
+		ModelTextRGB: modelTextRGB,
+		UserTextRGB:  userTextRGB,
+		ErrorRGB:     colors["error"],
+		BorderRGB:    borderRGB,
 	}, nil
 }
 
@@ -478,7 +644,7 @@ func ThemePreviewLines(t Theme) []string {
 		t.Accent + "│ " + Reset + "inspect internal/tui/tui.go",
 		"  " + t.Dim + "·" + Reset + " Read " + t.Dim + "tui.go L1-48" + Reset,
 		"  " + t.Error + "× Failed" + Reset + " " + t.Dim + "go test ./..." + Reset,
-		t.Bold + "> " + Reset + t.Accent + "ready" + Reset,
+		t.Bold + "> " + Reset + t.UserTextANSI() + "ready" + Reset,
 		rule,
 	}
 }
@@ -500,17 +666,20 @@ func (themeModule) Settings() []SettingItem {
 }
 
 type themeJSON struct {
-	Name      string `json:"name"`
-	GradFrom  [3]int `json:"grad_from"`
-	GradTo    [3]int `json:"grad_to"`
-	Dim       string `json:"dim"`
-	Bold      string `json:"bold"`
-	Accent    string `json:"accent"`
-	Error     string `json:"error"`
-	DiffAddFg string `json:"diff_add_fg"`
-	DiffAddBg string `json:"diff_add_bg"`
-	DiffDelFg string `json:"diff_del_fg"`
-	DiffDelBg string `json:"diff_del_bg"`
+	Name        string `json:"name"`
+	GradFrom    [3]int `json:"grad_from"`
+	GradTo      [3]int `json:"grad_to"`
+	Dim         string `json:"dim"`
+	Bold        string `json:"bold"`
+	Accent      string `json:"accent"`
+	ModelText   string `json:"model_text"`
+	UserText    string `json:"user_text"`
+	Error       string `json:"error"`
+	DiffAddFg   string `json:"diff_add_fg"`
+	DiffAddBg   string `json:"diff_add_bg"`
+	DiffDelFg   string `json:"diff_del_fg"`
+	DiffDelBg   string `json:"diff_del_bg"`
+	ChromaStyle string `json:"chroma_style"`
 }
 
 func hexANSI(hex string, bg, bold bool, fallback string) string {
@@ -544,6 +713,13 @@ func loadCustomThemes() {
 		return
 	}
 	def := Themes[0]
+	rgbOr := func(hex string, fallback RGB) RGB {
+		c, set, _ := parseThemeColor(json.RawMessage(strconv.Quote(hex)))
+		if !set {
+			return fallback
+		}
+		return c
+	}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
@@ -556,21 +732,33 @@ func loadCustomThemes() {
 		if json.Unmarshal(data, &tj) != nil || tj.Name == "" {
 			continue
 		}
+		modelRGB := rgbOr(tj.ModelText, lightenModelText(rgbOr(tj.Accent, def.AccentRGB), rgbOr(tj.Bold, def.BoldRGB)))
+		userRGB := rgbOr(tj.UserText, rgbOr(tj.Bold, def.BoldRGB))
 		Themes = append(Themes, Theme{
-			Name:      tj.Name,
-			Base:      tcell.StyleDefault,
-			GradFrom:  RGB{tj.GradFrom[0], tj.GradFrom[1], tj.GradFrom[2]},
-			GradTo:    RGB{tj.GradTo[0], tj.GradTo[1], tj.GradTo[2]},
-			Dim:       hexANSI(tj.Dim, false, false, def.Dim),
-			Bold:      hexANSI(tj.Bold, false, true, def.Bold),
-			Accent:    hexANSI(tj.Accent, false, false, def.Accent),
-			Border:    hexANSI(tj.Dim, false, false, def.Border),
-			Error:     hexANSI(tj.Error, false, false, def.Error),
-			DiffAddFg: hexANSI(tj.DiffAddFg, false, false, def.DiffAddFg),
-			DiffAddBg: hexANSI(tj.DiffAddBg, true, false, def.DiffAddBg),
-			DiffDelFg: hexANSI(tj.DiffDelFg, false, false, def.DiffDelFg),
-			DiffDelBg: hexANSI(tj.DiffDelBg, true, false, def.DiffDelBg),
-			Glamour:   "dark",
+			Name:         tj.Name,
+			Base:         tcell.StyleDefault,
+			GradFrom:     RGB{tj.GradFrom[0], tj.GradFrom[1], tj.GradFrom[2]},
+			GradTo:       RGB{tj.GradTo[0], tj.GradTo[1], tj.GradTo[2]},
+			Dim:          hexANSI(tj.Dim, false, false, def.Dim),
+			Bold:         hexANSI(tj.Bold, false, true, def.Bold),
+			Accent:       hexANSI(tj.Accent, false, false, def.Accent),
+			ModelText:    fgANSI(modelRGB),
+			UserText:     fgANSI(userRGB),
+			Border:       hexANSI(tj.Dim, false, false, def.Border),
+			Error:        hexANSI(tj.Error, false, false, def.Error),
+			DiffAddFg:    hexANSI(tj.DiffAddFg, false, false, def.DiffAddFg),
+			DiffAddBg:    hexANSI(tj.DiffAddBg, true, false, def.DiffAddBg),
+			DiffDelFg:    hexANSI(tj.DiffDelFg, false, false, def.DiffDelFg),
+			DiffDelBg:    hexANSI(tj.DiffDelBg, true, false, def.DiffDelBg),
+			Glamour:      "dark",
+			ChromaStyle:  tj.ChromaStyle,
+			DimRGB:       rgbOr(tj.Dim, def.DimRGB),
+			BoldRGB:      rgbOr(tj.Bold, def.BoldRGB),
+			AccentRGB:    rgbOr(tj.Accent, def.AccentRGB),
+			ModelTextRGB: modelRGB,
+			UserTextRGB:  userRGB,
+			ErrorRGB:     rgbOr(tj.Error, def.ErrorRGB),
+			BorderRGB:    rgbOr(tj.Dim, def.BorderRGB),
 		})
 	}
 }

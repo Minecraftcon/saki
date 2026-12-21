@@ -125,42 +125,47 @@ func WrapStyledLines(text string, width int, base tcell.Style) [][]StyledCell {
 	}
 	var out [][]StyledCell
 	for _, raw := range strings.Split(text, "\n") {
-		cells := ParseANSILine(raw, base)
-		if len(cells) == 0 {
-			out = append(out, nil)
-			continue
-		}
-		for len(cells) > width {
-			split := width
-			// Prefer breaking at the last space within width to avoid splitting words.
-			for k := width; k > width/2; k-- {
-				if cells[k-1].R == ' ' {
-					split = k
-					break
-				}
-			}
-			out = append(out, cells[:split])
-			cells = cells[split:]
-			for len(cells) > 0 && cells[0].R == ' ' {
-				cells = cells[1:]
-			}
-			// A remainder of only padding spaces (e.g. the trailing pad
-			// of a diff row that wrapped) is not a line: emitting it
-			// puts a phantom blank row after every wrapped row.
-			blank := true
-			for _, c := range cells {
-				if c.R != ' ' {
-					blank = false
-					break
-				}
-			}
-			if blank {
-				cells = nil
+		out = append(out, wrapOneLine(ParseANSILine(raw, base), width)...)
+	}
+	return out
+}
+
+// wrapOneLine wraps a single logical line's cells to width-cell rows.
+func wrapOneLine(cells []StyledCell, width int) [][]StyledCell {
+	if len(cells) == 0 {
+		return [][]StyledCell{nil}
+	}
+	var out [][]StyledCell
+	for len(cells) > width {
+		split := width
+		// Prefer breaking at the last space within width to avoid splitting words.
+		for k := width; k > width/2; k-- {
+			if cells[k-1].R == ' ' {
+				split = k
+				break
 			}
 		}
-		if cells != nil {
-			out = append(out, cells)
+		out = append(out, cells[:split])
+		cells = cells[split:]
+		for len(cells) > 0 && cells[0].R == ' ' {
+			cells = cells[1:]
 		}
+		// A remainder of only padding spaces (e.g. the trailing pad
+		// of a diff row that wrapped) is not a line: emitting it
+		// puts a phantom blank row after every wrapped row.
+		blank := true
+		for _, c := range cells {
+			if c.R != ' ' {
+				blank = false
+				break
+			}
+		}
+		if blank {
+			cells = nil
+		}
+	}
+	if cells != nil {
+		out = append(out, cells)
 	}
 	return out
 }
@@ -174,12 +179,18 @@ type ScreenView struct {
 	lastW     int
 	lastH     int
 	lastTRows int
-	selecting bool
-	hasSel    bool
-	selStartX int
-	selStartY int
-	selEndX   int
-	selEndY   int
+	// Per-logical-line wrap cache for the transcript (keyed by raw
+	// line; reset on width/base-style change). A frame re-wraps only
+	// lines whose text changed — previously every frame re-parsed
+	// and re-wrapped the entire scrollback.
+	wrapCache    map[string][][]StyledCell
+	wrapCacheKey string
+	selecting    bool
+	hasSel       bool
+	selStartX    int
+	selStartY    int
+	selEndX      int
+	selEndY      int
 }
 
 // HandleSelection processes Button1 mouse events for virtualized drag-to-select & copy.
@@ -363,6 +374,40 @@ func (sv *ScreenView) ScrollReset() {
 	sv.ScrollOffset = 0
 }
 
+// SelectionKey identifies the current text-selection state (for
+// draw-change detection by callers).
+func (sv *ScreenView) SelectionKey() string {
+	return fmt.Sprintf("%t|%t|%d,%d,%d,%d", sv.selecting, sv.hasSel, sv.selStartX, sv.selStartY, sv.selEndX, sv.selEndY)
+}
+
+// wrapTranscript wraps transcript text with a per-line cache: lines
+// unchanged since the last frame reuse their wrapped rows instead of
+// being re-parsed from ANSI on every frame.
+func (sv *ScreenView) wrapTranscript(text string, width int) [][]StyledCell {
+	if width < 1 {
+		width = 1
+	}
+	cacheKey := fmt.Sprintf("%d|%v", width, sv.BaseStyle)
+	if sv.wrapCache == nil || sv.wrapCacheKey != cacheKey {
+		sv.wrapCache = make(map[string][][]StyledCell)
+		sv.wrapCacheKey = cacheKey
+	}
+	var out [][]StyledCell
+	for _, raw := range strings.Split(text, "\n") {
+		if rows, ok := sv.wrapCache[raw]; ok {
+			out = append(out, rows...)
+			continue
+		}
+		rows := wrapOneLine(ParseANSILine(raw, sv.BaseStyle), width)
+		if len(sv.wrapCache) > 8000 {
+			sv.wrapCache = make(map[string][][]StyledCell)
+		}
+		sv.wrapCache[raw] = rows
+		out = append(out, rows...)
+	}
+	return out
+}
+
 // Render draws transcript + prompt + extra (suggestions/spinner/hints) using natural inline flow.
 func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extraRows [][]StyledCell, cursorRow, cursorCol int) {
 	s := sv.Screen
@@ -380,7 +425,7 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 
 	var tRows [][]StyledCell
 	if transcript != "" {
-		tRows = WrapStyledLines(transcript, w, sv.BaseStyle)
+		tRows = sv.wrapTranscript(transcript, w)
 	}
 	// If the user is scrolled up, compensate for newly appended lines so
 	// their viewport stays anchored on the exact text they are reading.

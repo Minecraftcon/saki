@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"saki/internal/netx"
 )
 
 // CustomProvider stores user-added OpenAI- or Anthropic-compatible provider credentials.
@@ -81,19 +83,26 @@ func FetchOpenAIModels(ctx context.Context, baseURL, apiKey string) ([]string, e
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := netx.Client(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		// url.Error already carries the cause (dial refused, timeout,
+		// DNS); prefix the endpoint so the message is actionable in
+		// the TUI transcript without guessing which provider failed.
+		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		msg := string(body)
+		if len(msg) > 300 {
+			msg = msg[:300] + "…"
+		}
+		return nil, fmt.Errorf("GET %s: HTTP %d: %s", url, resp.StatusCode, msg)
 	}
 
 	var parsed struct {

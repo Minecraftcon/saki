@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sort"
@@ -77,9 +78,57 @@ type Options struct {
 	BaseURL   string
 	Verbose   bool
 	SessionID string
+	// ServerURL, when set, routes backend operations (model
+	// fetching, provider creation) through a saki serve daemon over
+	// HTTP instead of calling config/llm packages in-process.
+	ServerURL string
 }
 
 type agentEvMsg struct{ ev agent.Event }
+
+// asyncKind identifies background operations whose results return to
+// the UI loop over asyncCh (network calls must never block the event
+// loop — on mobile that froze touch/keyboard for the whole request,
+// then replayed every queued keypress at once).
+type asyncKind int
+
+const (
+	asyncFetchModels asyncKind = iota
+	asyncInitialState
+	asyncSessions
+	asyncInfo
+	asyncSetModel
+	asyncSwitchProvider
+)
+
+type asyncResult struct {
+	kind     asyncKind
+	gen      int // fetch generation; stale results (post-cancel) are dropped
+	provName string
+	baseURL  string
+	fetched  []string
+	err      error
+	add      *pendingAddProvider // non-nil: continuation of /provider + Add new
+	// remote-mode payloads
+	sessions    []*agent.Session
+	targets     []remoteTargetInfo
+	tools       []remoteToolInfo
+	modelsState *remoteModelsState
+	settings    map[string]any
+	selModel    string
+	selProvider string
+	count       int
+}
+
+// pendingAddProvider carries the /provider add-new form state across
+// the asynchronous model fetch.
+type pendingAddProvider struct {
+	name          string
+	kind          string
+	base          string
+	key           string
+	contextTokens int
+}
 
 type app struct {
 	ctx             context.Context
@@ -103,10 +152,27 @@ type app struct {
 	compactionActive bool
 	// Cached context-usage estimate for the status line (recomputed only
 	// when the session grows / compacts / switches model).
-	usageKey      string
-	usageUsed     int
-	usageLimit    int
-	usageRatio    float64
+	usageKey   string
+	usageUsed  int
+	usageLimit int
+	usageRatio float64
+	// Draw-skip + stream-render caches (mobile responsiveness): a
+	// draw whose fingerprint matches the previous frame is skipped,
+	// and the glamour render of the streaming buffer is reused while
+	// the buffer is unchanged (80ms spinner ticks otherwise
+	// re-render the whole partial reply every tick).
+	lastDrawKey     string
+	streamRenderKey string
+	streamRenderVal string
+	// Async backend operations (model fetching): running off-loop,
+	// Esc-cancellable via fetchCancel, generation-guarded.
+	asyncCh     chan asyncResult
+	fetching    bool
+	fetchGen    int
+	fetchCancel context.CancelFunc
+	// remote is non-nil in daemon-client mode (--server /
+	// SAKI_SERVER_URL): the TUI only renders; the daemon applies.
+	remote        *remoteAPI
 	cmdLiveBuf    strings.Builder
 	cmdLiveCmd    string
 	cmdLiveActive bool
@@ -120,6 +186,7 @@ type app struct {
 	lastH         int
 	statusMsg     string
 	activeGoal    string
+	toolStart     time.Time // when the current tool started executing (for elapsed display); zero = none
 	spinFrame     int
 	spinTick      int
 
@@ -189,6 +256,7 @@ func Run(ctx context.Context, opts Options) error {
 		activeProvName:  activeProvName,
 		sessionID:       fmt.Sprintf("tui-%d", time.Now().Unix()),
 		outsideAsks:     make(chan outsideAskRequest, 4),
+		asyncCh:         make(chan asyncResult, 4),
 	}
 	// Human-in-the-loop: outside-workspace writes block on the
 	// OutsideWriteQuickMenu shown by the UI loop (see requestOutsideApproval).
@@ -199,6 +267,13 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 	ap.applySettings()
+
+	// Daemon-client mode: the daemon applies; this TUI only renders
+	// and fetches display state from it (async, off-loop).
+	if strings.TrimSpace(opts.ServerURL) != "" {
+		ap.remote = newRemoteAPI(opts.ServerURL)
+		ap.startInitialFetch()
+	}
 
 	a := opts.Agent
 	if opts.SessionID != "" {
@@ -252,7 +327,7 @@ func Run(ctx context.Context, opts Options) error {
 
 		case <-ticker.C:
 			redraw := false
-			if ap.running {
+			if ap.running || ap.fetching {
 				ap.spinFrame++
 				ap.spinTick++
 				redraw = true
@@ -266,6 +341,10 @@ func Run(ctx context.Context, opts Options) error {
 
 		case msg := <-agentEvents:
 			ap.handleAgentEvent(msg.ev)
+			ap.draw()
+
+		case res := <-ap.asyncCh:
+			ap.handleAsyncResult(res)
 			ap.draw()
 
 		case req := <-ap.outsideAsks:
@@ -306,6 +385,7 @@ func Run(ctx context.Context, opts Options) error {
 			ap.cmdLiveBuf.Reset()
 			ap.statusMsg = ""
 			ap.activeGoal = ""
+			ap.toolStart = time.Time{}
 			ap.toolCount = 0
 			ap.draw()
 
@@ -440,6 +520,13 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 			if ap.opts.Verbose {
 				ap.appendTranscript(ap.ui.ToolCall(ev.ToolName, ap.lastArgs, true))
 			}
+			// Replace the transient "Preparing toolcalls (N)" label with
+			// what is actually executing, so a long/hung command reads
+			// as running (with elapsed time), not stuck preparing.
+			if label := components.ToolStatusLabel(ev.ToolName, ap.lastArgs); label != "" {
+				ap.statusMsg = label
+			}
+			ap.toolStart = time.Now()
 		}
 	case "tool_output":
 		if ev.ToolName == "run_command" && ap.cmdRunning {
@@ -480,6 +567,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" && ap.toolCount > 0 {
 			ap.toolCount--
 		}
+		ap.toolStart = time.Time{}
 		if ap.toolCount <= 0 {
 			ap.statusMsg = ""
 		} else {
@@ -490,7 +578,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		ap.streamBuf.Reset()
 		if ap.markdownEnabled() {
 			w, _ := ap.sv.Screen.Size()
-			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ap.ui.MarkdownWidth(ev.Content, w)))
+			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ap.ui.MarkdownWidthThemed(ev.Content, w, ap.theme)))
 		} else {
 			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ev.Content))
 		}
@@ -499,6 +587,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	case "retry":
 		ap.appendTranscript(fmt.Sprintf("%s%s: %s%s\n", dim, ev.Content, ev.Error, reset))
 		ap.statusMsg = ev.Content
+		ap.toolStart = time.Time{}
 	case "error":
 		ap.streaming = false
 		ap.streamBuf.Reset()
@@ -512,6 +601,29 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	}
 }
 
+// drawFingerprint identifies everything that can change what's on
+// screen; identical consecutive fingerprints let draw() skip the frame.
+func (ap *app) drawFingerprint(w, h int, transcript string) string {
+	fh := fnv.New64a()
+	_, _ = fh.Write([]byte(transcript))
+	_, _ = fh.Write([]byte(ap.streamBuf.String()))
+	if ap.reasoningActive {
+		_, _ = fh.Write([]byte(ap.reasoningBuf.String()))
+	}
+	if ap.compactionActive {
+		_, _ = fh.Write([]byte(ap.compactionBuf.String()))
+	}
+	if ap.cmdLiveActive {
+		_, _ = fh.Write([]byte(ap.cmdLiveBuf.String()))
+	}
+	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t",
+		ap.theme, w, h, fh.Sum64(), string(ap.buf), ap.sessionID,
+		ap.cursor, ap.histIdx, ap.cmdSel, ap.spinFrame, ap.spinTick,
+		ap.running, ap.ctrlCHint, ap.escHint, ap.expanded,
+		ap.sv.ScrollOffset, ap.sv.SelectionKey(), ap.statusMsg,
+		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.pasting, ap.cmdLiveCmd, ap.fetching)
+}
+
 func (ap *app) draw() {
 	w, h := ap.sv.Screen.Size()
 	if w < 1 {
@@ -521,6 +633,18 @@ func (ap *app) draw() {
 		ap.recompose()
 	}
 	ap.lastW, ap.lastH = w, h
+
+	// Skip the frame entirely when nothing visible changed (e.g.
+	// mouse-motion storms from touch drags, or a spinner tick that
+	// lands on the same frame as a just-handled event). Rebuilding
+	// the transcript + re-parsing every wrapped line per frame is
+	// the main source of touch/key lag on mobile.
+	transcriptStr := ap.transcript.String()
+	drawKey := ap.drawFingerprint(w, h, transcriptStr)
+	if drawKey != "" && drawKey == ap.lastDrawKey {
+		return
+	}
+	ap.lastDrawKey = drawKey
 
 	a := ap.opts.Agent
 	info := []string{
@@ -534,7 +658,7 @@ func (ap *app) draw() {
 	}
 	header := components.RenderBanner(ap.theme, w, info)
 
-	transcript := header + ap.transcript.String()
+	transcript := header + transcriptStr
 	if ap.reasoningActive && ap.reasoningBuf.Len() > 0 {
 		secs := int(time.Since(ap.reasoningStart).Seconds())
 		transcript += ap.formatReasoningBlock(ap.reasoningBuf.String(), secs, ap.expanded, w, true)
@@ -550,7 +674,17 @@ func (ap *app) draw() {
 	transcript = ap.resolveBackgroundMarkers(transcript, w)
 	if ap.streaming && ap.streamBuf.Len() > 0 {
 		if ap.markdownEnabled() {
-			transcript += "\n" + ap.ui.MarkdownWidth(ap.streamBuf.String(), w)
+			// Cache the glamour render of the streaming buffer:
+			// spinner ticks re-enter draw() far more often than new
+			// tokens arrive, and re-rendering the whole partial
+			// reply each time is O(n^2) over a long stream.
+			streamText := ap.streamBuf.String()
+			cacheKey := fmt.Sprintf("%#v|%d|%s", ap.theme, w, streamText)
+			if ap.streamRenderKey != cacheKey {
+				ap.streamRenderVal = ap.ui.MarkdownWidthThemed(streamText, w, ap.theme)
+				ap.streamRenderKey = cacheKey
+			}
+			transcript += "\n" + ap.streamRenderVal
 		} else {
 			transcript += "\n" + ap.streamBuf.String()
 		}
@@ -571,6 +705,9 @@ func (ap *app) draw() {
 			} else {
 				label = playfulStatuses[(ap.spinTick/20)%len(playfulStatuses)]
 			}
+		}
+		if !ap.toolStart.IsZero() {
+			label += fmt.Sprintf(" · %ds", int(time.Since(ap.toolStart).Seconds()))
 		}
 		if ap.spinnerEnabled() {
 			maxLabel := w - 3
@@ -722,6 +859,8 @@ func (ap *app) draw() {
 			addExtra(fmt.Sprintf("%s(Ctrl + C to exit)%s", dim, reset))
 		} else if ap.escHint {
 			addExtra(fmt.Sprintf("%s(Esc to cancel)%s", dim, reset))
+		} else if ap.fetching {
+			addExtra(fmt.Sprintf("%s %sfetching models… (Esc to cancel)%s", ap.theme.Gradient(brailleFrames[ap.spinFrame%len(brailleFrames)]), dim, reset))
 		} else if matches := filterCommands(string(ap.buf)); len(matches) > 0 {
 			if ap.cmdSel >= len(matches) {
 				ap.cmdSel = len(matches) - 1
@@ -752,11 +891,11 @@ func (ap *app) draw() {
 		}
 	}
 
-	// Status line under the chatbox: short model name (scaled to the
-	// terminal) left, active-context usage right. Counts the compacted
-	// (active) transcript, or the main transcript when never compacted.
+	// Status line under the chatbox: active-context usage, right-aligned.
+	// Counts the compacted (active) transcript, or the main transcript
+	// when never compacted.
 	used, limit, ratio := ap.contextUsage()
-	addExtra(statusLine(ap.theme, a.Model(), w, used, limit, ratio))
+	addExtra(statusLine(ap.theme, w, used, limit, ratio))
 
 	ap.sv.Render(transcript, promptRows, extraRows, curRow, curCol)
 	if ap.running {
@@ -890,6 +1029,17 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		return false
 
 	case tcell.KeyEscape:
+		if ap.fetching {
+			if ap.fetchCancel != nil {
+				ap.fetchCancel()
+			}
+			ap.fetchGen++ // invalidate the in-flight result
+			ap.fetching = false
+			ap.fetchCancel = nil
+			ap.statusMsg = ""
+			ap.appendTranscript(fmt.Sprintf("%sfetch cancelled%s\n", dim, reset))
+			return false
+		}
 		if ap.running {
 			if ap.escHint && time.Since(ap.escAt) < hintWindow {
 				ap.escHint = false
@@ -1013,15 +1163,25 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		ap.running = true
 		ap.toolCount = 0
 		ap.statusMsg = ""
+		ap.toolStart = time.Time{}
 		runCtx, runCancel := context.WithCancel(ap.ctx)
 		ap.runCancel = runCancel
 		imgs := ap.pendingImages
 		ap.pendingImages = nil
 		go func(prompt string, attached []llm.ImagePart) {
 			defer runCancel()
-			_, err := ap.opts.Agent.RunWithImages(runCtx, ap.sessionID, prompt, attached, func(ev agent.Event) {
-				agentEvents <- agentEvMsg{ev: ev}
-			})
+			var err error
+			if ap.remote != nil {
+				// Daemon-client mode: the agent loop runs on the
+				// daemon; this TUI only renders streamed events.
+				_, err = ap.remote.chatStream(runCtx, ap.sessionID, prompt, attached, func(ev agent.Event) {
+					agentEvents <- agentEvMsg{ev: ev}
+				})
+			} else {
+				_, err = ap.opts.Agent.RunWithImages(runCtx, ap.sessionID, prompt, attached, func(ev agent.Event) {
+					agentEvents <- agentEvMsg{ev: ev}
+				})
+			}
 			agentDone <- err
 		}(val, imgs)
 		return false
@@ -1063,11 +1223,19 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		}
 		ap.appendTranscript("\n")
 	case "/targets":
+		if ap.remote != nil {
+			ap.startInfoFetch()
+			return false
+		}
 		for _, t := range a.Registry().Targets() {
 			ap.appendTranscript(fmt.Sprintf("  %s[%s]%s %s (%d tools)\n", dim, t.Kind(), reset, t.Name(), len(t.Tools())))
 		}
 		ap.appendTranscript("\n")
 	case "/tools":
+		if ap.remote != nil {
+			ap.startInfoFetch()
+			return false
+		}
 		for _, t := range a.Registry().Tools() {
 			ap.appendTranscript(fmt.Sprintf("  %s%s%s — %s\n", bold, t.Name, reset, t.Description))
 		}
@@ -1083,8 +1251,30 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 	case "/compact":
 		ap.startCompaction(agentEvents, agentDone)
 	case "/settings":
+		before := make(map[string]any, len(ap.settingsVals))
+		for k, v := range ap.settingsVals {
+			before[k] = v
+		}
 		components.TcellOpenSettings(ap.sv.Screen, ap.ui, ap.settingsVals)
 		ap.applySettings()
+		if ap.remote != nil {
+			// Push changed values to the daemon (the settings
+			// browser itself edits the local cache map; the daemon
+			// is the applier of record in remote mode).
+			changed := map[string]any{}
+			for k, v := range ap.settingsVals {
+				if before[k] != v {
+					changed[k] = v
+				}
+			}
+			if len(changed) > 0 {
+				go func(vals map[string]any) {
+					ctx, cancel := context.WithTimeout(ap.ctx, 15*time.Second)
+					defer cancel()
+					_ = ap.remote.postSettings(ctx, vals)
+				}(changed)
+			}
+		}
 		ap.recompose()
 		ap.sv.Screen.Sync()
 	case "/models":
@@ -1096,6 +1286,10 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		ap.recompose()
 		ap.sv.Screen.Sync()
 	case "/sessions":
+		if ap.remote != nil {
+			ap.startSessionsFetch()
+			return false
+		}
 		if ap.opts.Store == nil {
 			ap.appendTranscript(fmt.Sprintf("%ssession store unavailable%s\n\n", dim, reset))
 			return false
@@ -1105,26 +1299,322 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 			ap.appendTranscript(fmt.Sprintf("%sno saved sessions for this directory%s\n\n", dim, reset))
 			return false
 		}
-		labels := make([]string, len(sessions))
-		for i, s := range sessions {
-			name := s.Name
-			if name == "" {
-				name = s.ID
-			}
-			labels[i] = fmt.Sprintf("%-36s  %s", name, s.UpdatedAt.Local().Format("2006-01-02 15:04:05"))
-		}
-		idx := components.TcellPickOne(ap.sv.Screen, "Sessions (current directory)", labels)
-		if idx >= 0 {
-			resumed := sessions[idx]
-			a.LoadSession(resumed)
-			ap.sessionID = resumed.ID
-			ap.transcript.Reset()
-			ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, labels[idx], reset))
-			ap.replaySession(resumed)
-		}
-		ap.sv.Screen.Sync()
+		ap.showSessionsPicker(sessions)
 	}
 	return false
+}
+
+// startFetchModels begins an off-loop model fetch. With a server
+// URL configured the fetch (and provider creation, for the add-new
+// flow) runs on the saki serve daemon over HTTP; otherwise it calls
+// config.FetchOpenAIModels in a goroutine. Either way the UI event
+// loop stays responsive and Esc cancels via fetchCancel.
+func (ap *app) startFetchModels(provName, baseURL, apiKey string, add *pendingAddProvider) {
+	if ap.fetching {
+		return
+	}
+	ap.fetchGen++
+	gen := ap.fetchGen
+	ctx, cancel := context.WithTimeout(ap.ctx, 90*time.Second)
+	ap.fetching = true
+	ap.fetchCancel = cancel
+	serverURL := strings.TrimSpace(ap.opts.ServerURL)
+	go func() {
+		defer cancel()
+		var fetched []string
+		var err error
+		if serverURL != "" {
+			if add != nil {
+				cp := *add
+				cp.base, cp.key = baseURL, apiKey
+				_ = createProviderViaServer(ctx, serverURL, &cp)
+				fetched, err = fetchModelsViaServer(ctx, serverURL, "", baseURL, apiKey)
+			} else {
+				// Daemon looks the provider up itself (key never
+				// leaves the daemon process).
+				fetched, err = fetchModelsViaServer(ctx, serverURL, provName, "", "")
+			}
+		} else {
+			fetched, err = config.FetchOpenAIModels(ctx, baseURL, apiKey)
+		}
+		select {
+		case ap.asyncCh <- asyncResult{kind: asyncFetchModels, gen: gen, provName: provName, baseURL: baseURL, fetched: fetched, err: err, add: add}:
+		case <-ap.ctx.Done():
+		}
+	}()
+}
+
+// startInitialFetch loads daemon state (models, settings, sessions
+// for -c resume replay) in the background at TUI startup.
+func (ap *app) startInitialFetch() {
+	if ap.remote == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(ap.ctx, 20*time.Second)
+		defer cancel()
+		res := asyncResult{kind: asyncInitialState, gen: ap.fetchGen}
+		if ms, err := ap.remote.modelsState(ctx); err == nil {
+			res.modelsState = ms
+		} else {
+			res.err = err
+		}
+		if vals, err := ap.remote.settingsValues(ctx); err == nil {
+			res.settings = vals
+		}
+		if sessions, err := ap.remote.listSessions(ctx); err == nil {
+			res.sessions = sessions
+		}
+		select {
+		case ap.asyncCh <- res:
+		case <-ap.ctx.Done():
+		}
+	}()
+}
+
+// startSessionsFetch lists sessions on the daemon (off-loop).
+func (ap *app) startSessionsFetch() {
+	if ap.remote == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+		defer cancel()
+		sessions, err := ap.remote.listSessions(ctx)
+		select {
+		case ap.asyncCh <- asyncResult{kind: asyncSessions, sessions: sessions, err: err}:
+		case <-ap.ctx.Done():
+		}
+	}()
+}
+
+// startInfoFetch loads targets+tools from the daemon (off-loop) for
+// the /targets and /tools transcript listings.
+func (ap *app) startInfoFetch() {
+	if ap.remote == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+		defer cancel()
+		targets, tools, err := ap.remote.targetsAndTools(ctx)
+		select {
+		case ap.asyncCh <- asyncResult{kind: asyncInfo, targets: targets, tools: tools, err: err}:
+		case <-ap.ctx.Done():
+		}
+	}()
+}
+
+func (ap *app) handleAsyncResult(res asyncResult) {
+	if res.kind == asyncFetchModels && res.gen != ap.fetchGen {
+		return // cancelled via Esc (or superseded)
+	}
+	if res.kind == asyncFetchModels {
+		ap.fetching = false
+		ap.fetchCancel = nil
+	}
+	if !ap.running && res.kind == asyncFetchModels {
+		ap.statusMsg = ""
+	}
+	switch res.kind {
+	case asyncFetchModels:
+		if res.add != nil {
+			ap.finishAddProvider(res)
+			return
+		}
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror fetching models from %s: %v%s\n\n", dim, res.baseURL, res.err, reset))
+			return
+		}
+		ap.applyFetchedModels(res.provName, res.baseURL, res.fetched)
+	case asyncInitialState:
+		if res.err != nil && res.modelsState == nil {
+			ap.appendTranscript(fmt.Sprintf("%sdaemon unreachable at %s: %v (using local cache)%s\n\n", dim, ap.opts.ServerURL, res.err, reset))
+			return
+		}
+		if res.modelsState != nil {
+			if len(res.modelsState.Models) > 0 {
+				ap.opts.Models = res.modelsState.Models
+			}
+			if res.modelsState.Active != "" {
+				ap.activeProvName = res.modelsState.Active
+			}
+		}
+		for k, v := range res.settings {
+			ap.settingsVals[k] = v
+		}
+		ap.applySettings()
+		// -c resume replay from the daemon's session list.
+		if ap.opts.SessionID != "" && ap.sessionID == ap.opts.SessionID {
+			for _, sess := range res.sessions {
+				if sess.ID == ap.opts.SessionID || strings.HasPrefix(sess.ID, ap.opts.SessionID) {
+					ap.sessionID = sess.ID
+					ap.transcript.Reset()
+					ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, sess.ID, reset))
+					ap.replaySession(sess)
+					break
+				}
+			}
+		}
+	case asyncSessions:
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror listing sessions: %v%s\n\n", dim, res.err, reset))
+			return
+		}
+		ap.showSessionsPicker(res.sessions)
+	case asyncInfo:
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, res.err, reset))
+			return
+		}
+		for _, t := range res.targets {
+			ap.appendTranscript(fmt.Sprintf("  %s[%s]%s %s (%d tools)\n", dim, t.Kind, reset, t.Name, t.Tools))
+		}
+		ap.appendTranscript("\n")
+		for _, t := range res.tools {
+			ap.appendTranscript(fmt.Sprintf("  %s%s%s — %s\n", bold, t.Name, reset, t.Description))
+		}
+		ap.appendTranscript("\n")
+	case asyncSetModel:
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror setting model: %v%s\n\n", dim, res.err, reset))
+			return
+		}
+		if res.count > 0 {
+			ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, res.count, res.selModel, reset))
+		} else {
+			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, res.selModel, reset))
+		}
+	case asyncSwitchProvider:
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror switching provider: %v%s\n\n", dim, res.err, reset))
+			return
+		}
+		ap.activeProvName = res.selProvider
+		ap.appendTranscript(fmt.Sprintf("%sprovider -> %s%s\n", dim, res.selProvider, reset))
+		if models := ap.opts.Models[res.selProvider]; len(models) > 0 {
+			if mIdx := components.TcellPickOne(ap.sv.Screen, "Select model for "+res.selProvider, models); mIdx >= 0 {
+				ap.remoteSetModel(models[mIdx], 0)
+			}
+		}
+	}
+}
+
+// remoteSetModel asks the daemon to activate a model (async; the
+// transcript confirmation lands in handleAsyncResult). count > 0
+// means this also persisted a new enabled-models list.
+func (ap *app) remoteSetModel(model string, count int) {
+	if ap.remote == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+		defer cancel()
+		err := ap.remote.setModel(ctx, model)
+		select {
+		case ap.asyncCh <- asyncResult{kind: asyncSetModel, selModel: model, count: count, err: err}:
+		case <-ap.ctx.Done():
+		}
+	}()
+}
+
+// showSessionsPicker renders the /sessions picker from an already
+// fetched session list (direct: local store; remote: daemon).
+func (ap *app) showSessionsPicker(sessions []*agent.Session) {
+	if len(sessions) == 0 {
+		ap.appendTranscript(fmt.Sprintf("%sno saved sessions for this directory%s\n\n", dim, reset))
+		return
+	}
+	labels := make([]string, len(sessions))
+	for i, s := range sessions {
+		name := s.Name
+		if name == "" {
+			name = s.ID
+		}
+		labels[i] = fmt.Sprintf("%-36s  %s", name, s.UpdatedAt.Local().Format("2006-01-02 15:04:05"))
+	}
+	idx := components.TcellPickOne(ap.sv.Screen, "Sessions (current directory)", labels)
+	if idx >= 0 {
+		resumed := sessions[idx]
+		if ap.remote == nil {
+			ap.opts.Agent.LoadSession(resumed)
+		}
+		ap.sessionID = resumed.ID
+		ap.transcript.Reset()
+		ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, labels[idx], reset))
+		ap.replaySession(resumed)
+	}
+	ap.sv.Screen.Sync()
+}
+
+// applyFetchedModels is the continuation of /models -> Manage/fetch:
+// multi-select from the fetched list and persist the choice.
+func (ap *app) applyFetchedModels(provName, baseURL string, fetched []string) {
+	if len(fetched) == 0 {
+		ap.appendTranscript(fmt.Sprintf("%sno models returned by %s%s\n\n", dim, baseURL, reset))
+		return
+	}
+	a := ap.opts.Agent
+	models := ap.opts.Models[provName]
+	pre := make(map[string]bool, len(models))
+	for _, m := range models {
+		pre[m] = true
+	}
+	picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, pre)
+	if len(picked) > 0 {
+		ap.opts.Models[provName] = picked
+		if ap.remote != nil {
+			// Daemon persists the list and activates the model.
+			go func(models map[string][]string, model string, count int) {
+				ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+				defer cancel()
+				err := ap.remote.setModelsList(ctx, models)
+				if err == nil {
+					err = ap.remote.setModel(ctx, model)
+				}
+				select {
+				case ap.asyncCh <- asyncResult{kind: asyncSetModel, selModel: model, count: count, err: err}:
+				case <-ap.ctx.Done():
+				}
+			}(ap.opts.Models, picked[0], len(picked))
+			return
+		}
+		_ = config.SaveModels(ap.opts.Models)
+		a.SetModel(picked[0])
+		_ = config.SaveState(config.State{Provider: provName, Model: picked[0]})
+		ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, len(picked), picked[0], reset))
+	}
+}
+
+// finishAddProvider is the continuation of /provider -> + Add new
+// after the asynchronous model fetch completes.
+func (ap *app) finishAddProvider(res asyncResult) {
+	add := res.add
+	fetched := res.fetched
+	if res.err != nil || len(fetched) == 0 {
+		// Surface WHY auto-fetch failed (previously silent: the user
+		// just landed on a manual-entry prompt with no explanation).
+		if res.err != nil {
+			ap.appendTranscript(fmt.Sprintf("%serror fetching models from %s: %v%s\n", dim, add.base, res.err, reset))
+		} else {
+			ap.appendTranscript(fmt.Sprintf("%sno models returned by %s%s\n", dim, add.base, reset))
+		}
+		raw, ok := components.TcellField(ap.sv.Screen, add.name+" (fetch failed — enter models manually)", "Models (comma-separated): ", "")
+		if ok {
+			for _, m := range strings.Split(raw, ",") {
+				if m = strings.TrimSpace(m); m != "" {
+					fetched = append(fetched, m)
+				}
+			}
+		}
+	} else if picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, nil); len(picked) > 0 {
+		fetched = picked
+	}
+	if len(fetched) > 0 {
+		ap.opts.Models[add.name] = fetched
+		_ = config.SaveModels(ap.opts.Models)
+	}
+	ap.activateProvider(add.name, add.contextTokens)
 }
 
 func (ap *app) pickModel() {
@@ -1141,24 +1631,15 @@ func (ap *app) pickModel() {
 		idx := components.TcellPickOne(ap.sv.Screen, "Select model ("+provName+")", menu)
 		if idx == 0 {
 			cp := ap.customProviders[provName]
-			fetched, ferr := config.FetchOpenAIModels(ap.ctx, config.ExpandEnvVars(cp.BaseURL), config.ExpandEnvVars(cp.APIKey))
-			if ferr != nil {
-				ap.appendTranscript(fmt.Sprintf("%serror: %v%s\n\n", dim, ferr, reset))
+			// Async: the fetch runs off-loop (via the daemon when
+			// ServerURL is set); applyFetchedModels continues here.
+			ap.startFetchModels(provName, config.ExpandEnvVars(cp.BaseURL), config.ExpandEnvVars(cp.APIKey), nil)
+			return
+		} else if idx > 0 {
+			if ap.remote != nil {
+				ap.remoteSetModel(models[idx-1], 0)
 				return
 			}
-			pre := make(map[string]bool, len(models))
-			for _, m := range models {
-				pre[m] = true
-			}
-			picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, pre)
-			if len(picked) > 0 {
-				ap.opts.Models[provName] = picked
-				_ = config.SaveModels(ap.opts.Models)
-				a.SetModel(picked[0])
-				_ = config.SaveState(config.State{Provider: provName, Model: picked[0]})
-				ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, len(picked), picked[0], reset))
-			}
-		} else if idx > 0 {
 			a.SetModel(models[idx-1])
 			_ = config.SaveState(config.State{Provider: provName, Model: models[idx-1]})
 			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[idx-1], reset))
@@ -1167,6 +1648,10 @@ func (ap *app) pickModel() {
 	}
 	idx := components.TcellPickOne(ap.sv.Screen, "Select model ("+provName+")", models)
 	if idx >= 0 {
+		if ap.remote != nil {
+			ap.remoteSetModel(models[idx], 0)
+			return
+		}
 		a.SetModel(models[idx])
 		_ = config.SaveState(config.State{Provider: provName, Model: models[idx]})
 		ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[idx], reset))
@@ -1174,7 +1659,6 @@ func (ap *app) pickModel() {
 }
 
 func (ap *app) pickProvider() {
-	a := ap.opts.Agent
 	providers := make([]string, 0, len(ap.opts.Models))
 	for p := range ap.opts.Models {
 		providers = append(providers, p)
@@ -1268,28 +1752,45 @@ func (ap *app) pickProvider() {
 			_ = config.SetProviderContext(name, contextTokens)
 		}
 
-		fetched, ferr := config.FetchOpenAIModels(ap.ctx, config.ExpandEnvVars(base), config.ExpandEnvVars(key))
-		if ferr != nil || len(fetched) == 0 {
-			raw, ok := components.TcellField(ap.sv.Screen, name, "Models (comma-separated): ", "")
-			if ok {
-				for _, m := range strings.Split(raw, ",") {
-					if m = strings.TrimSpace(m); m != "" {
-						fetched = append(fetched, m)
-					}
-				}
-			}
-		} else if picked := components.TcellPickMany(ap.sv.Screen, "Select models", fetched, nil); len(picked) > 0 {
-			fetched = picked
-		}
-		if len(fetched) > 0 {
-			ap.opts.Models[name] = fetched
-			_ = config.SaveModels(ap.opts.Models)
-		}
-		chosenProv = name
+		// Fetch models off the UI thread; finishAddProvider
+		// continues this flow when the result arrives.
+		ap.startFetchModels(name, config.ExpandEnvVars(base), config.ExpandEnvVars(key),
+			&pendingAddProvider{name: name, kind: kind, base: base, key: key, contextTokens: contextTokens})
+		return
 	} else {
 		chosenProv = providers[idx-1]
 	}
 
+	ap.activateProvider(chosenProv, contextTokens)
+}
+
+// activateProvider switches the agent to the chosen provider/model
+// (shared tail of the existing-provider and add-new paths).
+func (ap *app) activateProvider(chosenProv string, contextTokens int) {
+	if ap.remote != nil {
+		// Daemon constructs the provider and hot-swaps its agent;
+		// the continuation (transcript + model picker) runs in
+		// handleAsyncResult on completion.
+		models := ap.opts.Models[chosenProv]
+		def := ""
+		if len(models) > 0 {
+			def = models[0]
+		}
+		if contextTokens > 0 {
+			ap.appendTranscript(fmt.Sprintf("%scontext -> %d tokens (auto-compaction at 85%%)%s\n", dim, contextTokens, reset))
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
+			defer cancel()
+			err := ap.remote.switchProvider(ctx, chosenProv, def)
+			select {
+			case ap.asyncCh <- asyncResult{kind: asyncSwitchProvider, selProvider: chosenProv, selModel: def, err: err}:
+			case <-ap.ctx.Done():
+			}
+		}()
+		return
+	}
+	a := ap.opts.Agent
 	var newProv llm.Provider
 	var err error
 	if cp, ok := ap.customProviders[chosenProv]; ok {
@@ -1540,7 +2041,7 @@ func (ap *app) replaySession(sess *agent.Session) {
 			}
 			if m.Content != "" {
 				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidth(m.Content, w)))
+				ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidthThemed(m.Content, w, ap.theme)))
 			}
 			for _, tc := range m.ToolCalls {
 				if tc.Name == "finish_response" && m.Content == "" {
@@ -1549,7 +2050,7 @@ func (ap *app) replaySession(sess *agent.Session) {
 					}
 					if err := json.Unmarshal(tc.Arguments, &p); err == nil && p.Text != "" {
 						w, _ := ap.sv.Screen.Size()
-						ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidth(p.Text, w)))
+						ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidthThemed(p.Text, w, ap.theme)))
 					}
 					continue
 				}
@@ -1571,6 +2072,8 @@ func (ap *app) applySettings() {
 		ap.theme = components.ThemeByName(name)
 		components.SetOverlayTheme(ap.theme)
 	}
+	// Submenus (pickers/settings/fields) follow the active theme too.
+	components.SetOverlayTheme(ap.theme)
 	if mt, ok := ap.settingsVals["agent.max_turns"].(string); ok {
 		if n, err := strconv.Atoi(mt); err == nil {
 			ap.opts.Agent.SetMaxTurns(n)
@@ -1829,28 +2332,6 @@ func (ap *app) contextUsage() (int, int, float64) {
 	return ap.usageUsed, ap.usageLimit, ap.usageRatio
 }
 
-// shortModelName is the compact display form of a model name: vendor/org
-// prefix dropped (last path segment), then middle-truncated to maxCells
-// so it scales dynamically to the available terminal width.
-func shortModelName(model string, maxCells int) string {
-	if i := strings.LastIndex(model, "/"); i >= 0 {
-		model = model[i+1:]
-	}
-	r := []rune(model)
-	if maxCells <= 0 {
-		return ""
-	}
-	if len(r) <= maxCells {
-		return model
-	}
-	if maxCells == 1 {
-		return "…"
-	}
-	head := (maxCells - 1) / 2
-	tail := maxCells - 1 - head
-	return string(r[:head]) + "…" + string(r[len(r)-tail:])
-}
-
 // formatTokenCount renders a token count compactly: 950, 54.3k, 1.2M.
 func formatTokenCount(n int) string {
 	switch {
@@ -1871,24 +2352,15 @@ func formatPercent(ratio float64) string {
 	return fmt.Sprintf("%.0f%%", pct)
 }
 
-// statusLine builds the under-chatbox status row: short model name on the
-// left (scaled down as needed), context usage right-aligned.
-func statusLine(theme components.Theme, model string, w, used, limit int, ratio float64) string {
-	if w < 20 {
-		w = 20
-	}
+// statusLine builds the under-chatbox status row: context usage
+// right-aligned. (The model name is shown in the banner only.)
+func statusLine(theme components.Theme, w, used, limit int, ratio float64) string {
 	right := fmt.Sprintf("%s · %s/%s tokens", formatPercent(ratio), formatTokenCount(used), formatTokenCount(limit))
-	rightW := len([]rune(right))
-	avail := w - rightW - 1
-	short := ""
-	if avail >= 4 {
-		short = shortModelName(model, avail)
+	pad := w - len([]rune(right))
+	if pad < 0 {
+		pad = 0
 	}
-	pad := w - len([]rune(short)) - rightW
-	if pad < 1 {
-		pad = 1
-	}
-	return theme.Dim + short + reset + strings.Repeat(" ", pad) + theme.Accent + right + reset
+	return strings.Repeat(" ", pad) + theme.Accent + right + reset
 }
 
 // compactionBlockString renders a compaction summary as a full-width,
@@ -1977,7 +2449,7 @@ func (ap *app) formatUserBlock(text string) string {
 		} else {
 			sb.WriteString("  ")
 		}
-		sb.WriteString(ap.theme.Accent)
+		sb.WriteString(ap.theme.UserTextANSI())
 		sb.WriteString(line)
 		sb.WriteString(reset)
 		sb.WriteByte('\n')

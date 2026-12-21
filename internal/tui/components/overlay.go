@@ -32,11 +32,51 @@ func SetOverlayEventSource(fn func() tcell.Event) {
 	overlayPoll = fn
 }
 
+// activeOverlayTheme is kept as an alias for currentOverlayTheme:
+// the active theme applied to submenu overlays (pickers, settings
+// browser, text fields), falling back to the "default" theme.
+func activeOverlayTheme() Theme {
+	return currentOverlayTheme()
+}
+
+// overlayMouseDown tracks a touch/mouse press already delivered to an
+// overlay loop. Touch drags in Termux generate a storm of Button1
+// motion events; delivering each one forces a full redraw per motion
+// tick (the main source of picker/settings lag on mobile), and none
+// of the overlay loops use drags. So: deliver the initial press,
+// swallow subsequent held-button motion until release, and swallow
+// bare motion/release entirely. Wheel events pass through.
+var overlayMouseDown bool
+
 func pollOverlayEvent(s tcell.Screen) tcell.Event {
-	if overlayPoll != nil {
-		return overlayPoll()
+	for {
+		var ev tcell.Event
+		if overlayPoll != nil {
+			ev = overlayPoll()
+		} else {
+			ev = s.PollEvent()
+		}
+		if ev == nil {
+			return ev
+		}
+		m, ok := ev.(*tcell.EventMouse)
+		if !ok {
+			return ev
+		}
+		btns := m.Buttons()
+		if btns&(tcell.WheelUp|tcell.WheelDown) != 0 {
+			return ev
+		}
+		if btns&tcell.Button1 == 0 {
+			overlayMouseDown = false
+			continue
+		}
+		if overlayMouseDown {
+			continue
+		}
+		overlayMouseDown = true
+		return ev
 	}
-	return s.PollEvent()
 }
 
 func drawTextRow(s tcell.Screen, y, w int, line string, base tcell.Style) {
@@ -60,6 +100,7 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 	for {
 		w, h := s.Size()
 		s.Clear()
+		th := activeOverlayTheme()
 
 		t := currentOverlayTheme()
 		header := t.Gradient(title)
@@ -77,7 +118,7 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 		}
 
 		if len(matches) == 0 {
-			drawTextRow(s, 1, w, fmt.Sprintf(" %s(no matches)%s", Dim, Reset), tcell.StyleDefault)
+			drawTextRow(s, 1, w, fmt.Sprintf(" %s(no matches)%s", th.Dim, Reset), tcell.StyleDefault)
 		} else {
 			if selected >= len(matches) {
 				selected = len(matches) - 1
@@ -121,6 +162,33 @@ func TcellPickOne(s tcell.Screen, title string, items []string) int {
 		switch e := ev.(type) {
 		case *tcell.EventResize:
 			s.Sync()
+		case *tcell.EventMouse:
+			btns := e.Buttons()
+			_, clickY := e.Position()
+			switch {
+			case btns&tcell.WheelUp != 0:
+				if selected > 0 {
+					selected--
+				}
+			case btns&tcell.WheelDown != 0:
+				if selected < len(matches)-1 {
+					selected++
+				}
+			case btns&tcell.Button1 != 0 && clickY >= 1:
+				// Tap on a row selects and confirms it (items
+				// start at y=1 under the header).
+				maxVis := h - 3
+				if maxVis < 1 {
+					maxVis = 1
+				}
+				start := 0
+				if selected >= maxVis {
+					start = selected - maxVis + 1
+				}
+				if idx := start + (clickY - 1); idx >= 0 && idx < len(matches) {
+					return matches[idx]
+				}
+			}
 		case *tcell.EventKey:
 			switch e.Key() {
 			case tcell.KeyEscape, tcell.KeyCtrlC:
@@ -178,6 +246,7 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 	for {
 		w, h := s.Size()
 		s.Clear()
+		th := activeOverlayTheme()
 
 		t := currentOverlayTheme()
 		header := t.Gradient(title)
@@ -195,7 +264,7 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 		}
 
 		if len(matches) == 0 {
-			drawTextRow(s, 1, w, fmt.Sprintf(" %s(no matches)%s", Dim, Reset), tcell.StyleDefault)
+			drawTextRow(s, 1, w, fmt.Sprintf(" %s(no matches)%s", th.Dim, Reset), tcell.StyleDefault)
 		} else {
 			if selected >= len(matches) {
 				selected = len(matches) - 1
@@ -224,6 +293,8 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 				}
 				if i == selected {
 					drawTextRow(s, y, w, fmt.Sprintf(" %s>%s %s%s %s%s", t.Accent, Reset, t.Bold, mark, items[orig], Reset), tcell.StyleDefault)
+				} else if checked[orig] {
+					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s%s %s%s", t.Accent, mark, Reset, items[orig], Reset), tcell.StyleDefault)
 				} else {
 					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s %s%s", t.Dim, mark, items[orig], Reset), tcell.StyleDefault)
 				}
@@ -243,6 +314,35 @@ func TcellPickMany(s tcell.Screen, title string, items []string, preselected map
 		switch e := ev.(type) {
 		case *tcell.EventResize:
 			s.Sync()
+		case *tcell.EventMouse:
+			btns := e.Buttons()
+			_, clickY := e.Position()
+			switch {
+			case btns&tcell.WheelUp != 0:
+				if selected > 0 {
+					selected--
+				}
+			case btns&tcell.WheelDown != 0:
+				if selected < len(matches)-1 {
+					selected++
+				}
+			case btns&tcell.Button1 != 0 && clickY >= 1:
+				// Tap a row to toggle its check (items start
+				// at y=1 under the header); Enter confirms.
+				maxVis := h - 3
+				if maxVis < 1 {
+					maxVis = 1
+				}
+				start := 0
+				if selected >= maxVis {
+					start = selected - maxVis + 1
+				}
+				if idx := start + (clickY - 1); idx >= 0 && idx < len(matches) {
+					selected = idx
+					orig := matches[idx]
+					checked[orig] = !checked[orig]
+				}
+			}
 		case *tcell.EventKey:
 			switch e.Key() {
 			case tcell.KeyEscape, tcell.KeyCtrlC:
@@ -336,7 +436,6 @@ func TcellField(s tcell.Screen, title, label, hint string) (string, bool) {
 	}
 }
 
-// TcellPickTheme renders a single-select theme picker with a live preview below.
 func drawTextRowAt(s tcell.Screen, x0, y, maxW int, line string, base tcell.Style) {
 	if maxW <= 0 {
 		return
@@ -350,9 +449,19 @@ func drawTextRowAt(s tcell.Screen, x0, y, maxW int, line string, base tcell.Styl
 	}
 }
 
+// themeRichPreview is rebuilt from scratch on every picker frame
+// (diff parsing + formatting per row); cache it per theme+width —
+// navigating away and back, or any redraw at the same selection,
+// then costs nothing.
+var themePreviewCache = map[string][]string{}
+
 func themeRichPreview(t Theme, width int) []string {
 	if width < 16 {
 		width = 16
+	}
+	cacheKey := fmt.Sprintf("%#v|%d", t, width)
+	if lines, ok := themePreviewCache[cacheKey]; ok {
+		return append([]string(nil), lines...)
 	}
 	rule := t.Gradient(strings.Repeat("─", width))
 	sampleDiff := "ok\n---diff---\n  41: func draw(w int) {\n- 42:     pad := 80\n+ 42:     pad := w - 4\n  43:     render(pad)\n  44: }"
@@ -380,14 +489,28 @@ func themeRichPreview(t Theme, width int) []string {
 		fmt.Sprintf("  %s× Edit failed%s %smain.go%s", t.Error, Reset, t.Dim, Reset),
 		fmt.Sprintf("%sUp/Down preview · Enter apply · Esc cancel%s", t.Dim, Reset),
 	)
+	if len(themePreviewCache) > 64 {
+		themePreviewCache = map[string][]string{}
+	}
+	themePreviewCache[cacheKey] = append([]string(nil), lines...)
 	return lines
 }
 
+// TcellPickTheme renders a single-select theme picker with a live
+// preview. It opens on the currently active theme, draws each name in
+// its own theme's gradient, and scrolls the list when it exceeds the
+// screen (side-by-side layout on wide terminals, stacked otherwise).
 func TcellPickTheme(s tcell.Screen, title string, names []string) int {
 	if len(names) == 0 {
 		return -1
 	}
 	selected := 0
+	for i, n := range names {
+		if n == activeOverlayTheme().Name {
+			selected = i
+			break
+		}
+	}
 	for {
 		w, h := s.Size()
 		t := ThemeByName(names[selected])
@@ -425,7 +548,7 @@ func TcellPickTheme(s tcell.Screen, title string, names []string) int {
 				y := 2 + (i - start)
 				name := names[i]
 				if i == selected {
-					drawTextRowAt(s, 0, y, leftW, fmt.Sprintf(" > %s", t.Gradient(name)), tcell.StyleDefault)
+					drawTextRowAt(s, 0, y, leftW, fmt.Sprintf(" > %s", ThemeByName(name).Gradient(name)), tcell.StyleDefault)
 				} else {
 					drawTextRowAt(s, 0, y, leftW, fmt.Sprintf(" - %s%s%s", t.Dim, name, Reset), tcell.StyleDefault)
 				}
@@ -465,7 +588,7 @@ func TcellPickTheme(s tcell.Screen, title string, names []string) int {
 			for i := start; i < end && y < h; i++ {
 				name := names[i]
 				if i == selected {
-					drawTextRow(s, y, w, fmt.Sprintf(" > %s", t.Gradient(name)), tcell.StyleDefault)
+					drawTextRow(s, y, w, fmt.Sprintf(" > %s", ThemeByName(name).Gradient(name)), tcell.StyleDefault)
 				} else {
 					drawTextRow(s, y, w, fmt.Sprintf(" - %s%s%s", t.Dim, name, Reset), tcell.StyleDefault)
 				}

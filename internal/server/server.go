@@ -8,6 +8,7 @@ import (
 
 	"saki/internal/agent"
 	"saki/internal/config"
+	"saki/internal/llm"
 	"saki/internal/settings"
 )
 
@@ -47,7 +48,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/tools", s.handlePostTools)
 	s.mux.HandleFunc("GET /v1/sysprompt", s.handleGetSysPrompt)
 	s.mux.HandleFunc("POST /v1/sysprompt", s.handlePostSysPrompt)
+	s.mux.HandleFunc("POST /v1/providers", s.handlePostProvider)
+	s.mux.HandleFunc("POST /v1/providers/switch", s.handleSwitchProvider)
 	s.mux.HandleFunc("DELETE /v1/providers/{name}", s.handleDeleteProvider)
+	s.mux.HandleFunc("POST /v1/models/fetch", s.handleFetchModels)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
 	s.mux.HandleFunc("POST /v1/models", s.handleSetModel)
 	s.mux.HandleFunc("GET /v1/providers", s.handleProviders)
@@ -137,10 +141,21 @@ func (s *Server) handlePostSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"values": vals})
 }
 
+// activeProviderName returns the configured provider name. Custom
+// OpenAI-compatible providers report their internal kind name
+// ("openai") via ProviderName(), losing e.g. "NVIDIA NIM" — the name
+// persisted in state.json at switch time is the configured one.
+func (s *Server) activeProviderName() string {
+	if st := config.LoadState(); st.Provider != "" {
+		return st.Provider
+	}
+	return s.agent.ProviderName()
+}
+
 func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 	models, _ := config.LoadModels()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active_provider": s.agent.ProviderName(),
+		"active_provider": s.activeProviderName(),
 		"active_model":    s.agent.Model(),
 		"models":          models,
 	})
@@ -148,10 +163,20 @@ func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Model string `json:"model"`
+		Model  string              `json:"model"`
+		Models map[string][]string `json:"models,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	// Persisting the enabled-models list (daemon-client TUI flow).
+	if strings.TrimSpace(req.Model) == "" && len(req.Models) > 0 {
+		if err := config.SaveModels(req.Models); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"models": req.Models})
 		return
 	}
 	model := strings.TrimSpace(req.Model)
@@ -160,9 +185,9 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.agent.SetModel(model)
-	_ = config.SaveState(config.State{Provider: s.agent.ProviderName(), Model: model})
+	_ = config.SaveState(config.State{Provider: s.activeProviderName(), Model: model})
 	writeJSON(w, http.StatusOK, map[string]string{
-		"active_provider": s.agent.ProviderName(),
+		"active_provider": s.activeProviderName(),
 		"active_model":    s.agent.Model(),
 	})
 }
@@ -183,16 +208,17 @@ func (s *Server) handleProviders(w http.ResponseWriter, _ *http.Request) {
 		out = append(out, provInfo{Name: cp.Name, BaseURL: cp.BaseURL, Custom: true})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active_provider": s.agent.ProviderName(),
+		"active_provider": s.activeProviderName(),
 		"providers":       out,
 	})
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SessionID string `json:"session_id"`
-		Message   string `json:"message"`
-		Stream    bool   `json:"stream"`
+		SessionID string          `json:"session_id"`
+		Message   string          `json:"message"`
+		Stream    bool            `json:"stream"`
+		Images    []llm.ImagePart `json:"images,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -203,6 +229,26 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A thin-client TUI resumes sessions it didn't create in this
+	// daemon process: load the persisted session on first use so the
+	// conversation history (and thought signatures) survive the hop.
+	if req.SessionID != "" {
+		found := false
+		for _, sess := range s.agent.ListSessions() {
+			if sess.ID == req.SessionID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			if st := s.agent.Store(); st != nil {
+				if saved, err := st.FindByID(req.SessionID); err == nil {
+					s.agent.LoadSession(saved)
+				}
+			}
+		}
+	}
+
 	wantsSSE := req.Stream || strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 	if wantsSSE {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -210,7 +256,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "keep-alive")
 		flusher, _ := w.(http.Flusher)
 
-		_, _ = s.agent.Run(r.Context(), req.SessionID, req.Message, func(ev agent.Event) {
+		_, _ = s.agent.RunWithImages(r.Context(), req.SessionID, req.Message, req.Images, func(ev agent.Event) {
 			b, err := json.Marshal(ev)
 			if err != nil {
 				return
@@ -223,7 +269,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reply, err := s.agent.Run(r.Context(), req.SessionID, req.Message, nil)
+	reply, err := s.agent.RunWithImages(r.Context(), req.SessionID, req.Message, req.Images, nil)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
