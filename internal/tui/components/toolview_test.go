@@ -8,6 +8,26 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
+func TestToolStatusLabel(t *testing.T) {
+	cases := []struct{ name, args, want string }{
+		{"run_command", `{"command":"sleep 10"}`, "Running sleep 10"},
+		{"read_file", `{"path":"a/b.go"}`, "Reading a/b.go"},
+		{"write_file", `{"path":"a/b.go"}`, "Writing a/b.go"},
+		{"multi_replace_in_file", `{"path":"a/b.go"}`, "Editing a/b.go"},
+		{"list_dir", `{"path":"."}`, "Listing ."},
+		{"http_request", `{"url":"http://x.test/"}`, "Requesting http://x.test/"},
+		{"some_tool", `{"path":"p"}`, "some_tool p"},
+		{"finish_response", `{"text":"hi"}`, ""},
+		{"set_session_name", `{"session_name":"x"}`, ""},
+		{"run_command", `{}`, "Running"},
+	}
+	for _, tc := range cases {
+		if got := ToolStatusLabel(tc.name, json.RawMessage(tc.args)); got != tc.want {
+			t.Errorf("ToolStatusLabel(%q,%s) = %q, want %q", tc.name, tc.args, got, tc.want)
+		}
+	}
+}
+
 func rowText(cells []StyledCell) string {
 	var sb strings.Builder
 	for _, c := range cells {

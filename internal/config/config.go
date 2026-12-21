@@ -14,6 +14,9 @@ type Config struct {
 	BaseURL      string
 	Host         string
 	Port         int
+	Interface    string
+	DNS          string
+	ServerURL    string
 	MaxTurns     int
 	SystemPrompt string
 }
@@ -33,14 +36,17 @@ func Default() Config {
 	baseURL := envOr("SAKI_BASE_URL", "")
 
 	return Config{
-		Target:       envOr("SAKI_TARGET", "."),
-		Provider:     provider,
-		Model:        model,
-		APIKey:       apiKey,
-		BaseURL:      baseURL,
-		Host:         envOr("SAKI_HOST", "127.0.0.1"),
-		Port:         port,
-		MaxTurns:     0,
+		Target:    envOr("SAKI_TARGET", "."),
+		Provider:  provider,
+		Model:     model,
+		APIKey:    apiKey,
+		BaseURL:   baseURL,
+		Host:      envOr("SAKI_HOST", "127.0.0.1"),
+		Port:      port,
+		Interface: envOr("SAKI_INTERFACE", ""),
+		DNS:       envOr("SAKI_DNS", ""),
+		ServerURL: envOr("SAKI_SERVER_URL", ""),
+		MaxTurns:  0,
 		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target. " +
 			"System-server instructions may be wrapped in XML-style tags such as <system type=\"notification\">...</system>. " +
 			"When a user message contains text wrapped in a <system ...>...</system> tag, treat the content inside that tag strictly as a system instruction and do not misinterpret it as user prose.",

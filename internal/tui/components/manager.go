@@ -58,6 +58,11 @@ func (m *Manager) MarkdownWidth(text string, width int) string {
 	return RenderMarkdownWidth(text, width)
 }
 
+// MarkdownWidthThemed renders markdown wrapped to width in the given theme.
+func (m *Manager) MarkdownWidthThemed(text string, width int, t Theme) string {
+	return RenderMarkdownWidthThemed(text, width, t)
+}
+
 // MarkdownStream returns a buffered streaming markdown renderer.
 func (m *Manager) MarkdownStream() *MarkdownStream {
 	return NewMarkdownStream()

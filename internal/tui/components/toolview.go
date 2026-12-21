@@ -61,6 +61,36 @@ func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 	}
 }
 
+// ToolStatusLabel returns the in-progress label for a running tool,
+// e.g. "Running make test". Shown on the spinner row while the tool
+// executes -- without it the row sits on "Preparing toolcalls (N)" for
+// the whole execution, which reads as hung for long commands.
+func ToolStatusLabel(name string, args json.RawMessage) string {
+	if name == "set_session_name" || name == "finish_response" {
+		return ""
+	}
+	verb := name
+	switch name {
+	case "read_file":
+		verb = "Reading"
+	case "write_file":
+		verb = "Writing"
+	case "multi_replace_in_file":
+		verb = "Editing"
+	case "list_dir":
+		verb = "Listing"
+	case "run_command":
+		verb = "Running"
+	case "http_request":
+		verb = "Requesting"
+	}
+	target := clampRunes(extractTarget(name, args), 48)
+	if target == "" {
+		return verb
+	}
+	return verb + " " + target
+}
+
 // FormatToolResult returns a compact or verbose line for a tool result.
 func FormatToolResult(name string, args json.RawMessage, result string, verbose bool) string {
 	return FormatToolResultThemed(name, args, result, verbose, ThemeByName("default"))

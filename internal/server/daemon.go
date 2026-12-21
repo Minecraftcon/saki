@@ -58,9 +58,15 @@ func StartDaemon(host string, port int, args []string) (DaemonState, error) {
 	}
 	_ = logFile.Close()
 
+	// 0.0.0.0/:: are bind addresses, not connectable destinations; record
+	// the loopback URL so `status`/health checks actually reach the daemon.
+	urlHost := host
+	if host == "0.0.0.0" || host == "::" {
+		urlHost = "127.0.0.1"
+	}
 	st := DaemonState{
 		PID: cmd.Process.Pid,
-		URL: fmt.Sprintf("http://%s:%d", host, port),
+		URL: fmt.Sprintf("http://%s:%d", urlHost, port),
 	}
 	b, _ := json.MarshalIndent(st, "", "  ")
 	if err := os.WriteFile(statePath, append(b, '\n'), 0o644); err != nil {

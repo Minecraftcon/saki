@@ -38,7 +38,9 @@ go build -o saki ./cmd/saki
 | `--base-url` | `SAKI_BASE_URL` | — | Custom provider base URL |
 | `--http` | — | — | Optional HTTP/REST base URL target |
 | `--mcp` | — | — | Optional MCP stdio server command |
-| `--host` | — | `127.0.0.1` | HTTP server host |
+| `--host` | — | `127.0.0.1` | HTTP server host (loopback only by default; use `0.0.0.0` for LAN access) |
+| `--interface` | `SAKI_INTERFACE` | — | Egress interface for outbound API calls (multi-homed devices, e.g. `tun0`) |
+| `--dns` | `SAKI_DNS` | — | DNS servers for outbound calls (comma-separated; by default system resolvers plus `1.1.1.1`/`8.8.8.8` fallbacks) |
 | `--port` | `SAKI_PORT` | `8080` | HTTP server port |
 | `-c`, `--continue` | — | — | Continue last session or specific session ID |
 | `-v` | — | `false` | Verbose tool call output |
