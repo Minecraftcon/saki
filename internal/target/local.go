@@ -223,8 +223,8 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 		},
 		{
 			Name:        "multi_replace_in_file",
-			Description: "Apply one or more exact-text replacements (preserving whitespace) to a file relative to the target root. Fails atomically if any target is not found. Paths outside the target root require human-in-the-loop approval in the UI.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"replacements":{"type":"array","items":{"type":"object","properties":{"target":{"type":"string"},"replacement":{"type":"string"}},"required":["target","replacement"]}}},"required":["path","replacements"]}`),
+			Description: "Apply one or more replacements to a file relative to the target root using tiered matching (exact, line-trimmed, then indentation-flexible). Each replacement is applied independently: valid edits succeed while ambiguous or missing ones report precise errors (matching line numbers or closest match) without aborting the batch. Set replace_all: true to replace every occurrence of a target. Paths outside the target root require human-in-the-loop approval in the UI.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"replacements":{"type":"array","items":{"type":"object","properties":{"target":{"type":"string"},"replacement":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["target","replacement"]}}},"required":["path","replacements"]}`),
 		},
 		{
 			Name:        "list_dir",
@@ -402,11 +402,8 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 
 	case "multi_replace_in_file":
 		var p struct {
-			Path         string `json:"path"`
-			Replacements []struct {
-				Target      string `json:"target"`
-				Replacement string `json:"replacement"`
-			} `json:"replacements"`
+			Path         string            `json:"path"`
+			Replacements []ReplacementSpec `json:"replacements"`
 		}
 		if err := json.Unmarshal(args, &p); err != nil {
 			return "", err
@@ -422,33 +419,25 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		if err != nil {
 			return "", err
 		}
-		content := string(raw)
-		var missing []int
-		for i, rep := range p.Replacements {
-			if rep.Target == "" || !strings.Contains(content, rep.Target) {
-				missing = append(missing, i+1)
+		updated, total, diff, outcomes := ApplyReplacements(string(raw), p.Replacements)
+		var failedLines []string
+		for _, o := range outcomes {
+			if o.Err != "" {
+				failedLines = append(failedLines, fmt.Sprintf("  #%d: %s", o.Index, o.Err))
 			}
 		}
-		if len(missing) > 0 {
-			return "", fmt.Errorf("replacement target(s) not found (no edits applied): %v", missing)
+		if total == 0 {
+			return "", fmt.Errorf("no replacements applied in %s:\n%s", p.Path, strings.Join(failedLines, "\n"))
 		}
-		total := 0
-		var diffBuf strings.Builder
-		for i, rep := range p.Replacements {
-			if i > 0 {
-				diffBuf.WriteString("···\n")
-			}
-			count := strings.Count(content, rep.Target)
-			diffBuf.WriteString(buildContextDiff(content, rep.Target, rep.Replacement, 2))
-			content = strings.ReplaceAll(content, rep.Target, rep.Replacement)
-			total += count
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
 			return "", err
 		}
 		out := fmt.Sprintf("applied %d replacement(s) in %s", total, p.Path)
-		if d := strings.TrimSpace(diffBuf.String()); d != "" {
-			out += "\n---diff---\n" + d
+		if len(failedLines) > 0 {
+			out += fmt.Sprintf(" (%d failed):\n%s", len(failedLines), strings.Join(failedLines, "\n"))
+		}
+		if diff != "" {
+			out += "\n---diff---\n" + diff
 		}
 		return out, nil
 
