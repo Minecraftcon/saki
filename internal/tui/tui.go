@@ -42,6 +42,7 @@ var commands = []slashCommand{
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
 	{name: "/tools", desc: "list available tools"},
+	{name: "/term", desc: "toggle split-screen terminal pane"},
 	{name: "/help", desc: "show available commands"},
 	{name: "/exit", desc: "quit saki"},
 	{name: "/quit", desc: "quit saki"},
@@ -245,6 +246,9 @@ type app struct {
 	pasteStart    int
 	pasteEnd      int
 	activeQuick   components.QuickMenu
+	termPane      *components.TermPane
+	termOpen      bool
+	termFocus     bool
 	pendingImages []llm.ImagePart
 
 	// outsideAsks carries human-in-the-loop outside-write approval
@@ -949,14 +953,28 @@ func (ap *app) draw() {
 		}
 	}
 
+	if ap.termOpen && ap.termPane != nil {
+		paneH := h / 3
+		if paneH < 6 {
+			paneH = 6
+		}
+		if paneH > 14 {
+			paneH = 14
+		}
+		ap.termPane.Resize(w-2, paneH-2)
+		for _, line := range ap.termPane.Render(ap.theme, w, paneH, ap.termFocus) {
+			addExtra(line)
+		}
+	}
+
 	// Status line under the chatbox: active-context usage, right-aligned.
 	// Counts the compacted (active) transcript, or the main transcript
 	// when never compacted.
 	used, limit, ratio := ap.contextUsage()
-	addExtra(statusLine(ap.theme, w, used, limit, ratio))
+	addExtra(statusLineWithModel(ap.theme, w, ap.activeModelName(), os.Getenv("TERM"), used, limit, ratio))
 
 	ap.sv.Render(transcript, promptRows, extraRows, curRow, curCol)
-	if ap.running {
+	if ap.running || ap.termFocus {
 		ap.sv.Screen.HideCursor()
 		ap.sv.Screen.Show()
 	}
@@ -988,6 +1006,14 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 			}
 			return false
 		}
+	}
+	if ap.termOpen && ap.termFocus && ap.termPane != nil {
+		if e.Key() == tcell.KeyTab {
+			ap.termFocus = false
+			return false
+		}
+		ap.termPane.HandleKey(e)
+		return false
 	}
 	if isCtrlC(e) {
 		ap.escHint = false
@@ -1083,6 +1109,10 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 			ap.buf = []rune(matches[ap.cmdSel].name)
 			ap.cursor = len(ap.buf)
 			ap.cmdSel = 0
+			return false
+		}
+		if ap.termOpen && ap.termPane != nil {
+			ap.termFocus = true
 		}
 		return false
 
@@ -1337,6 +1367,36 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		}
 		ap.recompose()
 		ap.sv.Screen.Sync()
+	case "/term":
+		if ap.termOpen {
+			ap.termOpen = false
+			ap.termFocus = false
+			if ap.termPane != nil {
+				ap.termPane.Close()
+				ap.termPane = nil
+			}
+			return false
+		}
+		w, h := ap.sv.Screen.Size()
+		paneH := h / 3
+		if paneH < 6 {
+			paneH = 6
+		}
+		if paneH > 14 {
+			paneH = 14
+		}
+		tp := components.NewTermPane(func() {
+			ap.lastDrawKey = ""
+			ap.sv.Screen.PostEvent(tcell.NewEventInterrupt(nil))
+		})
+		if err := tp.Start(w-2, paneH-2); err != nil {
+			ap.appendTranscript(fmt.Sprintf("%sfailed to start terminal: %v%s\n\n", ap.theme.Error, err, reset))
+			return false
+		}
+		ap.termPane = tp
+		ap.termOpen = true
+		ap.termFocus = true
+		return false
 	case "/models":
 		ap.pickModel()
 		ap.recompose()
@@ -3172,14 +3232,33 @@ func formatPercent(ratio float64) string {
 }
 
 // statusLine builds the under-chatbox status row: context usage
-// right-aligned. (The model name is shown in the banner only.)
+// right-aligned.
 func statusLine(theme components.Theme, w, used, limit int, ratio float64) string {
+	return statusLineWithModel(theme, w, "", "", used, limit, ratio)
+}
+
+// statusLineWithModel renders the under-chatbox status row with an
+// adaptive, theme-matched model name on the left and context usage
+// right-aligned. The model name hides or shortens based on TERM and
+// terminal width so it never collides with token usage.
+func statusLineWithModel(theme components.Theme, w int, model, termType string, used, limit int, ratio float64) string {
 	right := fmt.Sprintf("%s · %s/%s tokens", formatPercent(ratio), formatTokenCount(used), formatTokenCount(limit))
-	pad := w - len([]rune(right))
-	if pad < 0 {
-		pad = 0
+	rightLen := len([]rune(right))
+	leftBudget := w - rightLen - 2
+	leftPlain := components.FormatModelName(model, components.LayoutForWidth(w), termType, components.ModelDisplayAuto, leftBudget)
+	if leftPlain == "" {
+		pad := w - rightLen
+		if pad < 0 {
+			pad = 0
+		}
+		return strings.Repeat(" ", pad) + theme.Accent + right + reset
 	}
-	return strings.Repeat(" ", pad) + theme.Accent + right + reset
+	left := theme.Dim + leftPlain + reset
+	pad := w - len([]rune(leftPlain)) - rightLen
+	if pad < 1 {
+		pad = 1
+	}
+	return left + strings.Repeat(" ", pad) + theme.Accent + right + reset
 }
 
 // compactionBlockString renders a compaction summary as a full-width,
