@@ -134,7 +134,7 @@ func main() {
 	fs.BoolVar(&unsafeFlag, "unsafe", false, "UNSAFE: disable workspace scoping + human-in-the-loop; agent may read/write any path (env SAKI_UNSAFE)")
 	fs.StringVar(&iface, "interface", cfg.Interface, "Egress network interface for outbound API calls")
 	fs.StringVar(&dns, "dns", cfg.DNS, "DNS servers for outbound calls (comma-separated, overrides system resolvers)")
-	fs.StringVar(&serverURL, "server", cfg.ServerURL, "saki serve daemon URL for TUI backend operations (e.g. http://127.0.0.1:8080)")
+	fs.StringVar(&serverURL, "server", cfg.ServerURL, "saki serve daemon URL for TUI backend operations (e.g. http://127.0.0.1:17890)")
 	fs.BoolVar(&direct, "direct", false, "run the TUI in-process (no daemon); also via SAKI_NO_DAEMON=1")
 	fs.StringVar(&continueID, "c", "", "Continue a saved session by ID")
 	fs.StringVar(&continueID, "continue", "", "Continue a saved session by ID")

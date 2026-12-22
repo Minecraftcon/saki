@@ -22,8 +22,8 @@ go build -o saki ./cmd/saki
 ./saki run --target . "summarize this repository"
 
 # Headless HTTP/SSE server
-./saki serve --port 8080 --target .
-./saki serve --daemon --port 8080 --target .
+./saki serve --port 17890 --target .
+./saki serve --daemon --port 17890 --target .
 ./saki status
 ./saki stop
 ```
@@ -41,7 +41,7 @@ go build -o saki ./cmd/saki
 | `--host` | — | `127.0.0.1` | HTTP server host (loopback only by default; use `0.0.0.0` for LAN access) |
 | `--interface` | `SAKI_INTERFACE` | — | Egress interface for outbound API calls (multi-homed devices, e.g. `tun0`) |
 | `--dns` | `SAKI_DNS` | — | DNS servers for outbound calls (comma-separated; by default system resolvers plus `1.1.1.1`/`8.8.8.8` fallbacks) |
-| `--port` | `SAKI_PORT` | `8080` | HTTP server port |
+| `--port` | `SAKI_PORT` | `17890` | HTTP server port |
 | `-c`, `--continue` | — | — | Continue last session or specific session ID |
 | `-v` | — | `false` | Verbose tool call output |
 | `--daemon` | — | `false` | Run `serve` detached in background |

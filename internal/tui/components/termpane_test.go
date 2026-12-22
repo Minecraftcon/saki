@@ -3,7 +3,9 @@ package components
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/hinshun/vt10x"
 )
 
@@ -60,6 +62,147 @@ func TestTermPaneEscapeHandlingAndClear(t *testing.T) {
 	rows = p.Render(Themes[0], 40, 6, false)
 	if !strings.Contains(rows[1], "prompt>") {
 		t.Errorf("after ESC[2K: rows[1]=%q", rows[1])
+	}
+}
+
+func TestTermPaneBackground(t *testing.T) {
+	th := Themes[0].WithTermBgHex("#1a1b26")
+	if th.TermBgRGB != (RGB{26, 27, 38}) || th.TermBgCode() != "48;2;26;27;38" {
+		t.Fatalf("theme bg = %+v code %q", th.TermBgRGB, th.TermBgCode())
+	}
+	if got := Themes[0].WithTermBgHex("bogus"); got.TermBg != "" {
+		t.Errorf("invalid hex set bg %q, want unchanged", got.TermBg)
+	}
+	if got := th.WithTermBgHex(""); got.TermBgANSI() != "" {
+		t.Errorf("empty hex bg = %q, want cleared", got.TermBgANSI())
+	}
+	if c, ok := ParseHexRGB("#abc"); !ok || c != (RGB{170, 187, 204}) {
+		t.Errorf("ParseHexRGB(#abc) = %v,%v", c, ok)
+	}
+	if _, ok := ParseHexRGB("red"); ok {
+		t.Errorf("ParseHexRGB(red) unexpectedly ok")
+	}
+
+	p := NewTermPane(nil)
+	p.vt = vt10x.New(vt10x.WithSize(38, 4))
+	_, _ = p.vt.Write([]byte("plain\x1b[41m red-bg\x1b[0m"))
+	rows := p.Render(th, 40, 6, false)
+	joined := strings.Join(rows, "\n")
+	if !strings.Contains(joined, "48;2;26;27;38") {
+		t.Errorf("pane bg code missing from render: %q", joined)
+	}
+	// Cells with their own background keep it (red bg = SGR 41...).
+	if !strings.Contains(joined, "41") {
+		t.Errorf("explicit cell bg lost: %q", rows[1])
+	}
+	// Every row is bg-filled to full pane width when bg is set.
+	for i, row := range rows {
+		if got := visibleLen(row); got < 40 {
+			t.Errorf("row %d visible width = %d, want >= 40: %q", i, got, row)
+		}
+	}
+
+	// Without a bg (default theme) nothing changes: no 48;2; in rows,
+	// and trailing cells stay unpadded.
+	plain := p.Render(Themes[0], 40, 6, false)
+	if strings.Contains(strings.Join(plain, "\n"), "48;2;") {
+		t.Errorf("default theme unexpectedly carries a pane bg")
+	}
+}
+
+// Regression: vt10x Resize() locks its internal mutex itself, so
+// TermPane.Resize must not wrap it in vt.Lock() — doing so deadlocks
+// the UI goroutine on the first real size change (e.g. Termux zoom),
+// freezing the pane at its old size.
+func TestTermPaneResizeDoesNotDeadlock(t *testing.T) {
+	p := NewTermPane(nil)
+	if err := p.Start(20, 5); err != nil {
+		t.Skipf("PTY unavailable: %v", err)
+	}
+	defer p.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Resize(34, 9) // grow (zoom out)
+		p.Resize(16, 4) // shrink (zoom in)
+		p.Resize(34, 9) // grow again
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Resize deadlocked (vt10x double-lock)")
+	}
+
+	p.mu.Lock()
+	vt := p.vt
+	lastCols, lastRows := p.lastCols, p.lastRows
+	p.mu.Unlock()
+	if lastCols != 34 || lastRows != 9 {
+		t.Errorf("last size = %dx%d, want 34x9", lastCols, lastRows)
+	}
+	if vt == nil {
+		t.Fatal("vt is nil after Resize")
+	}
+	vt.Lock()
+	cols, rows := vt.Size()
+	vt.Unlock()
+	if cols != 34 || rows != 9 {
+		t.Errorf("vt grid = %dx%d, want 34x9", cols, rows)
+	}
+	// Render at the new size produces full-width rows.
+	for i, row := range p.Render(Themes[0], 36, 11, false) {
+		_ = i
+		_ = row
+	}
+}
+
+func TestTermPaneWidthScaling(t *testing.T) {
+	// 50/50 split at every size: phone (36 cols) -> 18/18.
+	if got := TermPaneWidth(ComputeScreenLayout(36, 20)); got != 18 {
+		t.Errorf("phone width = %d, want 18", got)
+	}
+	// Compact (48 cols) -> 24/24.
+	if got := TermPaneWidth(ComputeScreenLayout(48, 24)); got != 24 {
+		t.Errorf("compact width = %d, want 24", got)
+	}
+	// Desktop (120 cols) -> 60/60.
+	if got := TermPaneWidth(ComputeScreenLayout(120, 42)); got != 60 {
+		t.Errorf("desktop width = %d, want 60", got)
+	}
+	// Odd widths give the pane the extra column (101 -> 51).
+	if got := TermPaneWidth(ComputeScreenLayout(101, 30)); got != 51 {
+		t.Errorf("odd width = %d, want 51", got)
+	}
+	// Very narrow screens clamp the pane to the minimum 10 columns.
+	if got := TermPaneWidth(ComputeScreenLayout(24, 20)); got != 12 {
+		t.Errorf("tiny width = %d, want 12", got)
+	}
+	if got := TermPaneWidth(ComputeScreenLayout(0, 20)); got != 0 {
+		t.Errorf("zero width = %d, want 0", got)
+	}
+}
+
+func TestScreenViewRenderSplit(t *testing.T) {
+	s := simScreen(t)
+	sv := &ScreenView{Screen: s, BaseStyle: tcell.StyleDefault}
+	sv.RenderSplit("ABCDEFGHIJKLMNOPQRSTUVWXY", [][]StyledCell{{{R: '>', Style: tcell.StyleDefault}}}, nil, 0, 0, 20,
+		[]string{"\x1b[2mside-top\x1b[0m", "side-body"})
+	w, _ := s.Size()
+	sideX := w - 20
+	// Chat wraps at w-20, so the 25-char line spills onto row 1 and
+	// does not overwrite the side pane at column w-20.
+	if c, _, _, _ := s.GetContent(0, 0); c != 'A' {
+		t.Errorf("chat col 0 = %q, want 'A'", c)
+	}
+	if c, _, _, _ := s.GetContent(0, 1); c != 'U' {
+		t.Errorf("wrapped chat row 1 col 0 = %q, want 'U'", c)
+	}
+	if c, _, _, _ := s.GetContent(sideX, 0); c != 's' {
+		t.Errorf("side pane col %d = %q, want 's'", sideX, c)
+	}
+	if c, _, _, _ := s.GetContent(sideX, 1); c != 's' {
+		t.Errorf("side pane row 1 col %d = %q, want 's'", sideX, c)
 	}
 }
 

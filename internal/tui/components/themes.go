@@ -64,6 +64,10 @@ type Theme struct {
 	DiffAddBg string
 	DiffDelFg string
 	DiffDelBg string
+	// TermBg is the optional background color (ANSI bg sequence) for
+	// the split-terminal pane's default-background cells. Empty =
+	// terminal default (no pane background).
+	TermBg string
 	// Glamour names the glamour base style for markdown rendering.
 	// "original" is special: the untouched glamour dark style config,
 	// with no palette recoloring or chroma override applied.
@@ -84,6 +88,7 @@ type Theme struct {
 	UserTextRGB  RGB
 	ErrorRGB     RGB
 	BorderRGB    RGB
+	TermBgRGB    RGB
 }
 
 // blendRGB mixes a toward b by amt (0 = a, 1 = b).
@@ -386,6 +391,7 @@ type themeFile struct {
 	DiffAddBg json.RawMessage `json:"diff_add_bg,omitempty"`
 	DiffDelFg json.RawMessage `json:"diff_del_fg,omitempty"`
 	DiffDelBg json.RawMessage `json:"diff_del_bg,omitempty"`
+	TermBg    json.RawMessage `json:"term_bg,omitempty"`
 	Glamour   string          `json:"glamour,omitempty"`
 	// ChromaStyle optionally names a chroma syntax style for code
 	// blocks; empty resolves by theme name, else the default theme's.
@@ -481,6 +487,17 @@ func ParseThemeFile(data []byte, fallback Theme) (Theme, error) {
 		borderRGB = c
 	}
 
+	termBgRGB := fallback.TermBgRGB
+	if c, set, err := parseThemeColor(f.TermBg); err != nil {
+		return Theme{}, fmt.Errorf("theme %q: term_bg: %w", name, err)
+	} else if set {
+		termBgRGB = c
+	}
+	termBg := fallback.TermBg
+	if termBgRGB != (RGB{}) {
+		termBg = bgANSI(termBgRGB)
+	}
+
 	glamour := strings.TrimSpace(f.Glamour)
 	if glamour == "" {
 		glamour = "dark"
@@ -501,6 +518,8 @@ func ParseThemeFile(data []byte, fallback Theme) (Theme, error) {
 		DiffAddBg:    diff["diff_add_bg"],
 		DiffDelFg:    diff["diff_del_fg"],
 		DiffDelBg:    diff["diff_del_bg"],
+		TermBg:       termBg,
+		TermBgRGB:    termBgRGB,
 		Glamour:      glamour,
 		ChromaStyle:  strings.TrimSpace(f.ChromaStyle),
 		DimRGB:       colors["dim"],
@@ -560,6 +579,66 @@ func parseThemeColor(raw json.RawMessage) (RGB, bool, error) {
 func fgANSI(c RGB) string     { return fmt.Sprintf("\033[38;2;%d;%d;%dm", c.R, c.G, c.B) }
 func fgBoldANSI(c RGB) string { return fmt.Sprintf("\033[1;38;2;%d;%d;%dm", c.R, c.G, c.B) }
 func bgANSI(c RGB) string     { return fmt.Sprintf("\033[48;2;%d;%d;%dm", c.R, c.G, c.B) }
+
+// ParseHexRGB parses "#rrggbb", "rrggbb", or "#rgb" into RGB.
+func ParseHexRGB(s string) (RGB, bool) {
+	hex := strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(hex) == 3 {
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	}
+	if len(hex) != 6 {
+		return RGB{}, false
+	}
+	var rgb [3]int
+	for i := range rgb {
+		v, err := strconv.ParseInt(hex[i*2:i*2+2], 16, 32)
+		if err != nil {
+			return RGB{}, false
+		}
+		rgb[i] = int(v)
+	}
+	return RGB{rgb[0], rgb[1], rgb[2]}, true
+}
+
+// TermBgANSI returns the pane background ANSI sequence ("" = unset).
+func (t Theme) TermBgANSI() string {
+	if t.TermBg != "" {
+		return t.TermBg
+	}
+	if t.TermBgRGB != (RGB{}) {
+		return bgANSI(t.TermBgRGB)
+	}
+	return ""
+}
+
+// TermBgCode returns the SGR parameter code inside TermBgANSI
+// (e.g. "48;2;26;27;38"), for merging into per-cell SGR sequences.
+func (t Theme) TermBgCode() string {
+	seq := t.TermBgANSI()
+	const pre = "\033["
+	if !strings.HasPrefix(seq, pre) || !strings.HasSuffix(seq, "m") {
+		return ""
+	}
+	return seq[len(pre) : len(seq)-1]
+}
+
+// WithTermBgHex returns a copy of the theme with the terminal-pane
+// background set from a hex color. Empty hex clears any background;
+// an invalid hex leaves the theme unchanged.
+func (t Theme) WithTermBgHex(hex string) Theme {
+	if strings.TrimSpace(hex) == "" {
+		t.TermBg = ""
+		t.TermBgRGB = RGB{}
+		return t
+	}
+	c, ok := ParseHexRGB(hex)
+	if !ok {
+		return t
+	}
+	t.TermBgRGB = c
+	t.TermBg = bgANSI(c)
+	return t
+}
 
 // LoadCustomThemesFromDir loads every *.json theme in dir, in filename
 // order. A missing directory yields no themes and no error. Files that are
@@ -679,6 +758,7 @@ type themeJSON struct {
 	DiffAddBg   string `json:"diff_add_bg"`
 	DiffDelFg   string `json:"diff_del_fg"`
 	DiffDelBg   string `json:"diff_del_bg"`
+	TermBg      string `json:"term_bg"`
 	ChromaStyle string `json:"chroma_style"`
 }
 
@@ -750,6 +830,8 @@ func loadCustomThemes() {
 			DiffAddBg:    hexANSI(tj.DiffAddBg, true, false, def.DiffAddBg),
 			DiffDelFg:    hexANSI(tj.DiffDelFg, false, false, def.DiffDelFg),
 			DiffDelBg:    hexANSI(tj.DiffDelBg, true, false, def.DiffDelBg),
+			TermBg:       hexANSI(tj.TermBg, true, false, def.TermBg),
+			TermBgRGB:    rgbOr(tj.TermBg, def.TermBgRGB),
 			Glamour:      "dark",
 			ChromaStyle:  tj.ChromaStyle,
 			DimRGB:       rgbOr(tj.Dim, def.DimRGB),

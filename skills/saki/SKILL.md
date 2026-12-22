@@ -26,8 +26,8 @@ saki tui --target /path/to/project    # explicit TUI
 saki run --target . "summarize this"  # passive/one-shot: run one prompt, print transcript, exit
 saki -c                               # TUI resuming the most recent session for this directory
 saki -c <session-id-or-prefix>        # resume a specific session
-saki serve --port 8080 --target .     # headless HTTP/SSE server (foreground)
-saki serve --daemon --port 8080       # detached server
+saki serve --port 17890 --target .     # headless HTTP/SSE server (foreground)
+saki serve --daemon --port 17890       # detached server
 saki status                           # daemon/server status
 saki stop                             # stop the daemon
 saki version                          # prints: saki 0.1.0
@@ -53,7 +53,7 @@ saki run -v --target . "..."          # passive run with verbose tool output
 | `--http` | — | — | Attach an HTTP/REST target at this base URL |
 | `--mcp` | — | — | Attach an MCP stdio server command, e.g. `--mcp "npx -y some-mcp-server"` |
 | `--host` | `SAKI_HOST` | `127.0.0.1` | `serve` bind host |
-| `--port` | `SAKI_PORT` | `8080` | `serve` port |
+| `--port` | `SAKI_PORT` | `17890` | `serve` port |
 | `-c`, `--continue` | — | — | Continue last session (no value) or by ID/prefix |
 | `-v` | — | `false` | Verbose tool output |
 | `--daemon` | — | `false` | Detached `serve` |
@@ -257,6 +257,7 @@ stored as **strings**.
 | `spinner.enabled` | bool (`true`) | Appearance | Braille spinner / playful status line |
 | `appearance.show_reasoning` | bool (`true`) | Appearance | Show reasoning blocks in transcript |
 | `appearance.live_tty_lines` | string (`"5"`) | Appearance | Tail lines shown in live/background TTY blocks |
+| `appearance.term_bg` | color (`""`) | Appearance | Split-terminal pane background, `#rrggbb` (e.g. `#1a1b26`); empty = terminal default. Edited via the touch colour picker in `/settings` (SV square + hue strip below it; drag/slider + Save/Clear buttons). Cells with their own bg keep it |
 | `tools.verbose` | bool (`false`) | Tools | Verbose tool-call/result rendering (same as `-v`) |
 | `tools.default_timeout_s` | string (`"5"`) | Tools | `run_command` foreground window before auto-background (1–30) |
 | `tools.max_results` | string (`"50"`) | Tools | Default `grep_search` result cap |
@@ -735,7 +736,7 @@ Discovered at startup for a target directory (disable with
 
 ## 13. Headless server & custom frontends (HTTP/SSE API)
 
-` saki serve [--daemon] --port 8080 --target .` exposes (CORS `*`, methods
+` saki serve [--daemon] --port 17890 --target .` exposes (CORS `*`, methods
 `GET, POST, DELETE, OPTIONS`):
 
 | Route | Purpose |

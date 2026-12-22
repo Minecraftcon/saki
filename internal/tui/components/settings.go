@@ -18,6 +18,10 @@ const (
 	SettingBool   SettingKind = "bool"
 	SettingString SettingKind = "string"
 	SettingSelect SettingKind = "select"
+	// SettingColor is a "#rrggbb" hex color edited with the touch
+	// colour picker (SV square + hue strip) on tcell screens; the
+	// non-tcell browser falls back to a text field.
+	SettingColor SettingKind = "color"
 	// SettingAction opens a dedicated sub-flow (e.g. the Web Search keys
 	// form) instead of editing a scalar value inline. Handled by key in
 	// OpenSettings/TcellOpenSettings.
@@ -170,7 +174,7 @@ func (m *Manager) OpenSettings(vals map[string]any) {
 						vals[it.Key] = it.Options[oIdx]
 					}
 				}
-			case SettingString:
+			case SettingString, SettingColor:
 				if v, ok := m.Field(fmt.Sprintf("  %s: ", it.Label)); ok {
 					vals[it.Key] = strings.TrimSpace(v)
 				}

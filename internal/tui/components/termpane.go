@@ -167,9 +167,10 @@ func (p *TermPane) Resize(cols, rows int) {
 	p.lastRows = rows
 	p.mu.Unlock()
 
-	vt.Lock()
+	// NOTE: vt10x Resize() locks its internal mutex itself — wrapping
+	// it in vt.Lock() here self-deadlocks (sync.Mutex is not
+	// reentrant) on the first real size change, freezing the pane.
 	vt.Resize(cols, rows)
-	vt.Unlock()
 	_ = pty.Setsize(f, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
 }
 
@@ -258,6 +259,25 @@ func (p *TermPane) Close() {
 		_ = cmd.Process.Kill()
 		go func() { _, _ = cmd.Process.Wait() }()
 	}
+}
+
+// TermPaneWidth returns the side-pane width (including the
+// left/right borders): the terminal sits beside the chat in an even
+// 50/50 split of the screen width (the pane gets the extra column on
+// odd widths).
+func TermPaneWidth(layout ScreenLayout) int {
+	w := layout.Width
+	if w <= 0 {
+		return 0
+	}
+	width := (w + 1) / 2
+	if width < 10 {
+		width = 10
+	}
+	if width >= w {
+		return 0
+	}
+	return width
 }
 
 // TermPaneHeight returns a responsive split-pane height (including
@@ -376,8 +396,12 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 	if dashCount < 0 {
 		dashCount = 0
 	}
-	top := borderColor + "┌─" + label + strings.Repeat("─", dashCount) + Reset
-	bot := borderColor + "└" + strings.Repeat("─", width-1) + Reset
+	// Optional pane background: fills the whole frame, applied to
+	// cells whose own background is default (explicit app colors win).
+	bgSeq := t.TermBgANSI()
+	bgCode := t.TermBgCode()
+	top := borderColor + bgSeq + "┌─" + label + strings.Repeat("─", dashCount) + Reset
+	bot := borderColor + bgSeq + "└" + strings.Repeat("─", width-1) + Reset
 
 	out := make([]string, 0, maxRows)
 	out = append(out, top)
@@ -388,7 +412,11 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 
 	if vt == nil {
 		for i := 0; i < bodyRows; i++ {
-			out = append(out, borderColor+"│"+Reset)
+			row := borderColor + "│" + Reset
+			if bgSeq != "" {
+				row = borderColor + "│" + bgSeq + strings.Repeat(" ", bodyCols+1) + Reset
+			}
+			out = append(out, row)
 		}
 		out = append(out, bot)
 		return out
@@ -413,8 +441,15 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 		sb.WriteString(borderColor)
 		sb.WriteString("│")
 		sb.WriteString(Reset)
+		if bgSeq != "" {
+			sb.WriteString(bgSeq)
+		}
 		sb.WriteByte(' ')
 
+		if y >= rows && bgSeq != "" {
+			// Blank row below the vt grid: fill with the pane bg.
+			sb.WriteString(strings.Repeat(" ", bodyCols))
+		}
 		if y < rows {
 			// Find last non-blank / styled / cursor cell to avoid emitting trailing spaces.
 			last := -1
@@ -425,11 +460,22 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 					break
 				}
 			}
-			curStyle := ""
+			if bgSeq != "" {
+				// Fill the row: trailing default cells carry the bg.
+				last = cols - 1
+			}
+			curStyle := bgSeq
 			for x := 0; x <= last; x++ {
 				g := vt.Cell(x, y)
 				isCur := showCursor && cur.Y == y && cur.X == x
 				sgr := glyphSGR(g, isCur)
+				if bgCode != "" && g.BG == vt10x.DefaultBG {
+					if sgr == "" {
+						sgr = "\x1b[" + bgCode + "m"
+					} else {
+						sgr = sgr[:len(sgr)-1] + ";" + bgCode + "m"
+					}
+				}
 				if sgr != curStyle {
 					if curStyle != "" {
 						sb.WriteString(Reset)
@@ -442,6 +488,13 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 					ch = ' '
 				}
 				sb.WriteRune(ch)
+			}
+			if bgSeq != "" {
+				// Pad past the vt grid (cols < bodyCols) with bg.
+				if curStyle != bgSeq {
+					sb.WriteString(bgSeq)
+				}
+				sb.WriteString(strings.Repeat(" ", max(0, bodyCols-cols)))
 			}
 		}
 		sb.WriteString(Reset)

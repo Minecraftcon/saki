@@ -417,6 +417,18 @@ func (sv *ScreenView) wrapTranscript(text string, width int) [][]StyledCell {
 
 // Render draws transcript + prompt + extra (suggestions/spinner/hints) using natural inline flow.
 func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extraRows [][]StyledCell, cursorRow, cursorCol int) {
+	sv.render(transcript, promptRows, extraRows, cursorRow, cursorCol, 0, nil)
+}
+
+// RenderSplit draws the chat UI (transcript + prompt + extra) into the
+// left w-sideCols columns and overlays sideRows (ANSI-styled lines) in
+// the right sideCols columns from the top of the screen. sideCols <= 0
+// falls back to full-width rendering.
+func (sv *ScreenView) RenderSplit(transcript string, promptRows [][]StyledCell, extraRows [][]StyledCell, cursorRow, cursorCol, sideCols int, sideRows []string) {
+	sv.render(transcript, promptRows, extraRows, cursorRow, cursorCol, sideCols, sideRows)
+}
+
+func (sv *ScreenView) render(transcript string, promptRows [][]StyledCell, extraRows [][]StyledCell, cursorRow, cursorCol, sideCols int, sideRows []string) {
 	s := sv.Screen
 	w, h := s.Size()
 	if w < 1 || h < 1 {
@@ -430,9 +442,17 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 
 	s.Clear()
 
+	chatW := w
+	if sideCols <= 0 || sideCols >= w {
+		sideCols = 0
+		sideRows = nil
+	} else {
+		chatW = w - sideCols
+	}
+
 	var tRows [][]StyledCell
 	if transcript != "" {
-		tRows = sv.wrapTranscript(transcript, w)
+		tRows = sv.wrapTranscript(transcript, chatW)
 	}
 	// If the user is scrolled up, compensate for newly appended lines so
 	// their viewport stays anchored on the exact text they are reading.
@@ -476,7 +496,7 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 			return
 		}
 		for x, c := range cells {
-			if x >= w {
+			if x >= chatW {
 				break
 			}
 			st := c.Style
@@ -500,6 +520,24 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 		drawRow(row)
 	}
 
+	// Side pane overlay (e.g. the split-terminal): draw after chat so
+	// it owns the right-hand columns from the top of the screen.
+	if sideCols > 0 {
+		for rowY, line := range sideRows {
+			if rowY >= h {
+				break
+			}
+			cells := ParseANSILine(line, sv.BaseStyle)
+			for i, c := range cells {
+				x := chatW + i
+				if x >= w {
+					break
+				}
+				s.SetContent(x, rowY, c.R, nil, c.Style)
+			}
+		}
+	}
+
 	cy := promptStartY + cursorRow
 	cx := cursorCol
 	if cy >= h {
@@ -508,8 +546,8 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 	if cy < 0 {
 		cy = 0
 	}
-	if cx >= w {
-		cx = w - 1
+	if cx >= chatW {
+		cx = chatW - 1
 	}
 	if cx < 0 {
 		cx = 0

@@ -1256,6 +1256,11 @@ func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
 						vals[it.Key] = it.Options[oIdx]
 					}
 				}
+			case SettingColor:
+				curStr, _ := cur.(string)
+				if hex, ok := TcellPickColor(s, it.Label, curStr); ok {
+					vals[it.Key] = hex
+				}
 			case SettingString:
 				if v, ok := TcellField(s, "Settings · "+cat, it.Label+": ", ""); ok {
 					vals[it.Key] = strings.TrimSpace(v)

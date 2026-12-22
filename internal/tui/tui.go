@@ -484,7 +484,7 @@ func Run(ctx context.Context, opts Options) error {
 
 			case *tcell.EventMouse:
 				btns := e.Buttons()
-				_, my := e.Position()
+				mx, my := e.Position()
 				if btns&tcell.WheelUp != 0 {
 					sv.ClearSelection()
 					sv.ScrollUp(3)
@@ -494,7 +494,7 @@ func Run(ctx context.Context, opts Options) error {
 					sv.ScrollDown(3)
 					ap.draw()
 				} else if btns&tcell.Button1 != 0 {
-					if action := touchFocusAction(my, ap.termOpen, ap.termRegion, ap.promptRegion); action != "" {
+					if action := touchFocusAction(mx, my, ap.termOpen, ap.termRegion, ap.promptRegion); action != "" {
 						nextFocus := action == "term"
 						if nextFocus != ap.termFocus {
 							ap.termFocus = nextFocus
@@ -716,10 +716,34 @@ func (ap *app) drawFingerprint(w, h int, transcript string) string {
 		ap.termOpen, ap.termFocus, termVer)
 }
 
+// termSideWidth returns the width of the side-by-side terminal pane
+// for a screen of w columns (0 if there is not enough room).
+func termSideWidth(w, h int) int {
+	cols := components.TermPaneWidth(components.ComputeScreenLayout(w, h))
+	if cols > w-10 {
+		cols = w - 10
+	}
+	if cols < 10 {
+		return 0
+	}
+	return cols
+}
+
 func (ap *app) draw() {
 	w, h := ap.sv.Screen.Size()
 	if w < 1 {
 		w = 80
+	}
+	// Side-by-side terminal pane: when open it owns the right-hand
+	// columns and the chat UI (transcript, prompt, status line) wraps
+	// into the remaining left columns.
+	termCols := 0
+	if ap.termOpen && ap.termPane != nil {
+		termCols = termSideWidth(w, h)
+	}
+	cw := w - termCols
+	if cw < 1 {
+		cw = 1
 	}
 	if ap.lastW != 0 && (w != ap.lastW || h != ap.lastH) {
 		ap.recompose()
@@ -748,22 +772,22 @@ func (ap *app) draw() {
 			plural(len(a.Registry().Tools()), "tool", "tools"), reset),
 		fmt.Sprintf("%sType / for commands%s", ap.theme.Dim, reset),
 	}
-	header := components.RenderBanner(ap.theme, w, info)
+	header := components.RenderBanner(ap.theme, cw, info)
 
 	transcript := header + transcriptStr
 	if ap.reasoningActive && ap.reasoningBuf.Len() > 0 {
 		secs := int(time.Since(ap.reasoningStart).Seconds())
-		transcript += ap.formatReasoningBlock(ap.reasoningBuf.String(), secs, ap.expanded, w, true)
+		transcript += ap.formatReasoningBlock(ap.reasoningBuf.String(), secs, ap.expanded, cw, true)
 	}
 	if ap.compactionActive && ap.compactionBuf.Len() > 0 {
 		// Live-streamed compaction summary (final block lands in the
 		// transcript on the "compaction" event, markdown-rendered).
-		transcript += "\n" + ap.compactionBlockString(ap.compactionBuf.String(), w, false) + "\n"
+		transcript += "\n" + ap.compactionBlockString(ap.compactionBuf.String(), cw, false) + "\n"
 	}
 	if ap.cmdLiveActive && ap.cmdLiveBuf.Len() > 0 {
-		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), w)
+		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), cw)
 	}
-	transcript = ap.resolveBackgroundMarkers(transcript, w)
+	transcript = ap.resolveBackgroundMarkers(transcript, cw)
 	if ap.streaming && ap.streamBuf.Len() > 0 {
 		if ap.markdownEnabled() {
 			// Cache the glamour render of the streaming buffer:
@@ -771,9 +795,9 @@ func (ap *app) draw() {
 			// tokens arrive, and re-rendering the whole partial
 			// reply each time is O(n^2) over a long stream.
 			streamText := ap.streamBuf.String()
-			cacheKey := fmt.Sprintf("%#v|%d|%s", ap.theme, w, streamText)
+			cacheKey := fmt.Sprintf("%#v|%d|%s", ap.theme, cw, streamText)
 			if ap.streamRenderKey != cacheKey {
-				ap.streamRenderVal = ap.ui.MarkdownWidthThemed(streamText, w, ap.theme)
+				ap.streamRenderVal = ap.ui.MarkdownWidthThemed(streamText, cw, ap.theme)
 				ap.streamRenderKey = cacheKey
 			}
 			transcript += "\n" + ap.streamRenderVal
@@ -802,7 +826,7 @@ func (ap *app) draw() {
 			label += fmt.Sprintf(" · %ds", int(time.Since(ap.toolStart).Seconds()))
 		}
 		if ap.spinnerEnabled() {
-			maxLabel := w - 3
+			maxLabel := cw - 3
 			if maxLabel < 10 {
 				maxLabel = 10
 			}
@@ -829,13 +853,13 @@ func (ap *app) draw() {
 		// the agent blocked on a prompt the user could not see.
 		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuAbove {
 			rows := make([][]components.StyledCell, 0, len(promptRows)+4)
-			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+			for _, qline := range ap.activeQuick.Render(ap.theme, cw) {
 				rows = append(rows, components.ParseANSILine(qline, ap.sv.BaseStyle))
 			}
 			promptRows = append(rows, promptRows...)
 		}
 		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuBelow {
-			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+			for _, qline := range ap.activeQuick.Render(ap.theme, cw) {
 				addExtra(qline)
 			}
 		}
@@ -861,8 +885,8 @@ func (ap *app) draw() {
 			chip := fmt.Sprintf("%s%s[~Pasted %d lines]%s", chipBg, ap.theme.Accent, pastedLines, reset)
 			line := fmt.Sprintf("%s>%s %s %s", ap.theme.Bold, reset, chip, trailing)
 			allCells := components.ParseANSILine(line, ap.sv.BaseStyle)
-			for i := 0; i < len(allCells); i += w {
-				end := i + w
+			for i := 0; i < len(allCells); i += cw {
+				end := i + cw
 				if end > len(allCells) {
 					end = len(allCells)
 				}
@@ -872,10 +896,10 @@ func (ap *app) draw() {
 				innerRows = [][]components.StyledCell{nil}
 			}
 			totalLen := len(allCells)
-			curRow = 1 + (totalLen / w)
-			curCol = totalLen % w
-			if curCol >= w {
-				curCol = w - 1
+			curRow = 1 + (totalLen / cw)
+			curCol = totalLen % cw
+			if curCol >= cw {
+				curCol = cw - 1
 			}
 		} else if bufLines > maxPromptLines {
 			chipBg := "\033[48;2;46;46;56m"
@@ -885,8 +909,8 @@ func (ap *app) draw() {
 			innerRows = [][]components.StyledCell{allCells}
 			curRow = 1
 			curCol = len(allCells)
-			if curCol >= w {
-				curCol = w - 1
+			if curCol >= cw {
+				curCol = cw - 1
 			}
 		} else {
 			// Wrap prompt character-by-character so cursor coordinates always match exactly.
@@ -904,7 +928,7 @@ func (ap *app) draw() {
 					st = st.Bold(true)
 				}
 				curLine = append(curLine, components.StyledCell{R: r, Style: st})
-				if len(curLine) >= w {
+				if len(curLine) >= cw {
 					innerRows = append(innerRows, curLine)
 					curLine = nil
 				}
@@ -920,7 +944,7 @@ func (ap *app) draw() {
 					curCol = 0
 				} else {
 					curCol++
-					if curCol >= w {
+					if curCol >= cw {
 						curRow++
 						curCol = 0
 					}
@@ -929,20 +953,20 @@ func (ap *app) draw() {
 		}
 
 		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuAbove {
-			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+			for _, qline := range ap.activeQuick.Render(ap.theme, cw) {
 				promptRows = append(promptRows, components.ParseANSILine(qline, ap.sv.BaseStyle))
 			}
 		}
 
 		// Frame the prompt between two thin gradient horizontal rules
-		rule := components.ParseANSILine(ap.theme.Gradient(strings.Repeat("─", w)), ap.sv.BaseStyle)
+		rule := components.ParseANSILine(ap.theme.Gradient(strings.Repeat("─", cw)), ap.sv.BaseStyle)
 		promptRows = make([][]components.StyledCell, len(promptRows), len(promptRows)+len(innerRows)+2)
 		promptRows = append(promptRows, rule)
 		promptRows = append(promptRows, innerRows...)
 		promptRows = append(promptRows, rule)
 
 		if ap.activeQuick != nil && ap.activeQuick.Position() == components.QuickMenuBelow {
-			for _, qline := range ap.activeQuick.Render(ap.theme, w) {
+			for _, qline := range ap.activeQuick.Render(ap.theme, cw) {
 				addExtra(qline)
 			}
 		}
@@ -983,30 +1007,23 @@ func (ap *app) draw() {
 		}
 	}
 
-	termStartExtra := -1
-	termEndExtra := -1
-	if ap.termOpen && ap.termPane != nil {
-		paneH := components.TermPaneHeight(components.ComputeScreenLayout(w, h))
-		ap.termPane.Resize(w-2, paneH-2)
-		termStartExtra = len(extraRows)
-		for _, line := range ap.termPane.Render(ap.theme, w, paneH, ap.termFocus) {
-			addExtra(line)
-		}
-		termEndExtra = len(extraRows)
+	var sideRows []string
+	if termCols > 0 && ap.termPane != nil {
+		ap.termPane.Resize(termCols-2, h-2)
+		sideRows = ap.termPane.Render(ap.theme, termCols, h, ap.termFocus)
 	}
 
 	// Status line under the chatbox: active-context usage, right-aligned.
 	// Counts the compacted (active) transcript, or the main transcript
 	// when never compacted.
 	used, limit, ratio := ap.contextUsage()
-	addExtra(statusLineWithModel(ap.theme, w, ap.activeModelName(), os.Getenv("TERM"), used, limit, ratio))
+	addExtra(statusLineWithModel(ap.theme, cw, ap.activeModelName(), os.Getenv("TERM"), used, limit, ratio))
 
-	ap.sv.Render(transcript, promptRows, extraRows, curRow, curCol)
+	ap.sv.RenderSplit(transcript, promptRows, extraRows, curRow, curCol, termCols, sideRows)
 	pY := ap.sv.LastPromptY()
-	ap.promptRegion = touchRegion{top: pY, bot: pY + len(promptRows)}
-	if termStartExtra >= 0 && termEndExtra > termStartExtra {
-		eBase := pY + len(promptRows)
-		ap.termRegion = touchRegion{top: eBase + termStartExtra, bot: eBase + termEndExtra}
+	ap.promptRegion = touchRegion{left: 0, right: cw, top: pY, bot: pY + len(promptRows)}
+	if termCols > 0 {
+		ap.termRegion = touchRegion{left: cw, right: w, top: 0, bot: h}
 	} else {
 		ap.termRegion = touchRegion{}
 	}
@@ -1424,11 +1441,14 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 			return false
 		}
 		w, h := ap.sv.Screen.Size()
-		paneH := components.TermPaneHeight(components.ComputeScreenLayout(w, h))
+		termW := termSideWidth(w, h)
+		if termW < 10 {
+			termW = 10
+		}
 		tp := components.NewTermPane(func() {
 			ap.sv.Screen.PostEvent(tcell.NewEventInterrupt(nil))
 		})
-		if err := tp.Start(w-2, paneH-2); err != nil {
+		if err := tp.Start(termW-2, h-2); err != nil {
 			ap.appendTranscript(fmt.Sprintf("%sfailed to start terminal: %v%s\n\n", ap.theme.Error, err, reset))
 			return false
 		}
@@ -2949,6 +2969,13 @@ func (ap *app) applySettings() {
 	if name, ok := ap.settingsVals["appearance.theme"].(string); ok && name != "" {
 		ap.theme = components.ThemeByName(name)
 		components.SetOverlayTheme(ap.theme)
+	}
+	if v, present := ap.settingsVals["appearance.term_bg"]; present {
+		// Empty clears the pane background; a valid #rrggbb overrides
+		// any theme term_bg; invalid values leave the theme's as-is.
+		if s, ok := v.(string); ok {
+			ap.theme = ap.theme.WithTermBgHex(s)
+		}
 	}
 	// Submenus (pickers/settings/fields) follow the active theme too.
 	components.SetOverlayTheme(ap.theme)

@@ -193,6 +193,7 @@ func (extraAppearanceModule) Settings() []SettingItem {
 	return []SettingItem{
 		{Key: "appearance.show_reasoning", Label: "Show reasoning blocks", Category: "Appearance", Kind: SettingBool, Default: true},
 		{Key: "appearance.live_tty_lines", Label: "Live TTY window lines", Category: "Appearance", Kind: SettingString, Default: "5"},
+		{Key: "appearance.term_bg", Label: "Terminal pane background (#rrggbb, empty = none)", Category: "Appearance", Kind: SettingColor, Default: ""},
 	}
 }
 
