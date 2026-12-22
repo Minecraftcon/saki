@@ -250,6 +250,8 @@ type app struct {
 	termPane      *components.TermPane
 	termOpen      bool
 	termFocus     bool
+	promptRegion  touchRegion
+	termRegion    touchRegion
 	pendingImages []llm.ImagePart
 
 	// outsideAsks carries human-in-the-loop outside-write approval
@@ -482,6 +484,7 @@ func Run(ctx context.Context, opts Options) error {
 
 			case *tcell.EventMouse:
 				btns := e.Buttons()
+				_, my := e.Position()
 				if btns&tcell.WheelUp != 0 {
 					sv.ClearSelection()
 					sv.ScrollUp(3)
@@ -490,6 +493,19 @@ func Run(ctx context.Context, opts Options) error {
 					sv.ClearSelection()
 					sv.ScrollDown(3)
 					ap.draw()
+				} else if btns&tcell.Button1 != 0 {
+					if action := touchFocusAction(my, ap.termOpen, ap.termRegion, ap.promptRegion); action != "" {
+						nextFocus := action == "term"
+						if nextFocus != ap.termFocus {
+							ap.termFocus = nextFocus
+							sv.ClearSelection()
+							ap.draw()
+							continue
+						}
+					}
+					if sv.HandleSelection(e) {
+						ap.draw()
+					}
 				} else if sv.HandleSelection(e) {
 					ap.draw()
 				}
@@ -967,12 +983,16 @@ func (ap *app) draw() {
 		}
 	}
 
+	termStartExtra := -1
+	termEndExtra := -1
 	if ap.termOpen && ap.termPane != nil {
 		paneH := components.TermPaneHeight(components.ComputeScreenLayout(w, h))
 		ap.termPane.Resize(w-2, paneH-2)
+		termStartExtra = len(extraRows)
 		for _, line := range ap.termPane.Render(ap.theme, w, paneH, ap.termFocus) {
 			addExtra(line)
 		}
+		termEndExtra = len(extraRows)
 	}
 
 	// Status line under the chatbox: active-context usage, right-aligned.
@@ -982,6 +1002,14 @@ func (ap *app) draw() {
 	addExtra(statusLineWithModel(ap.theme, w, ap.activeModelName(), os.Getenv("TERM"), used, limit, ratio))
 
 	ap.sv.Render(transcript, promptRows, extraRows, curRow, curCol)
+	pY := ap.sv.LastPromptY()
+	ap.promptRegion = touchRegion{top: pY, bot: pY + len(promptRows)}
+	if termStartExtra >= 0 && termEndExtra > termStartExtra {
+		eBase := pY + len(promptRows)
+		ap.termRegion = touchRegion{top: eBase + termStartExtra, bot: eBase + termEndExtra}
+	} else {
+		ap.termRegion = touchRegion{}
+	}
 	if ap.running || ap.termFocus {
 		ap.sv.Screen.HideCursor()
 		ap.sv.Screen.Show()

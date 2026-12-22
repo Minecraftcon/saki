@@ -176,9 +176,10 @@ type ScreenView struct {
 	ScrollOffset int // 0 = pinned to bottom, >0 = lines scrolled up
 	BaseStyle    tcell.Style
 
-	lastW     int
-	lastH     int
-	lastTRows int
+	lastW       int
+	lastH       int
+	lastTRows   int
+	lastPromptY int
 	// Per-logical-line wrap cache for the transcript (keyed by raw
 	// line; reset on width/base-style change). A frame re-wraps only
 	// lines whose text changed — previously every frame re-parsed
@@ -374,6 +375,12 @@ func (sv *ScreenView) ScrollReset() {
 	sv.ScrollOffset = 0
 }
 
+// LastPromptY returns the screen row where the prompt box started on
+// the most recent Render call.
+func (sv *ScreenView) LastPromptY() int {
+	return sv.lastPromptY
+}
+
 // SelectionKey identifies the current text-selection state (for
 // draw-change detection by callers).
 func (sv *ScreenView) SelectionKey() string {
@@ -485,6 +492,7 @@ func (sv *ScreenView) Render(transcript string, promptRows [][]StyledCell, extra
 		drawRow(row)
 	}
 	promptStartY := y
+	sv.lastPromptY = promptStartY
 	for _, row := range promptRows {
 		drawRow(row)
 	}
