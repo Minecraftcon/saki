@@ -1,34 +1,54 @@
 package components
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/creack/pty"
 	"github.com/gdamore/tcell/v2"
+	"github.com/hinshun/vt10x"
 )
 
-// TermPane hosts a real shell PTY inside the TUI for split-screen use.
+// vt10x Glyph.Mode bit flags (mirrors unexported constants in vt10x/state.go).
+const (
+	vtAttrReverse   int16 = 1 << 0
+	vtAttrUnderline int16 = 1 << 1
+	vtAttrBold      int16 = 1 << 2
+	vtAttrItalic    int16 = 1 << 4
+)
+
+// TermPane hosts a real shell PTY rendered through a vt10x terminal emulator
+// inside the TUI split-screen pane.
 type TermPane struct {
 	mu       sync.Mutex
 	cmd      *exec.Cmd
 	ptmx     *os.File
-	lines    []string
-	cur      string
-	maxLines int
+	vt       vt10x.Terminal
 	running  bool
+	lastCols int
+	lastRows int
 	onOutput func()
+	dirty    atomic.Bool
+	ver      atomic.Uint64
 }
 
 // NewTermPane constructs a closed TermPane. Call Start to spawn the shell.
 func NewTermPane(onOutput func()) *TermPane {
 	return &TermPane{
-		maxLines: 200,
 		onOutput: onOutput,
 	}
+}
+
+// Version returns a monotonically increasing counter bumped whenever
+// output or state changes. Safe to call from any goroutine.
+func (p *TermPane) Version() uint64 {
+	return p.ver.Load()
 }
 
 // Running reports whether the underlying PTY shell is alive.
@@ -38,7 +58,8 @@ func (p *TermPane) Running() bool {
 	return p.running
 }
 
-// Start launches the user's shell ($SHELL or /bin/sh) attached to a PTY.
+// Start launches the user's shell ($SHELL or /bin/sh) attached to a PTY and
+// backed by a real vt10x screen grid.
 func (p *TermPane) Start(cols, rows int) error {
 	p.mu.Lock()
 	if p.running {
@@ -67,29 +88,56 @@ func (p *TermPane) Start(cols, rows int) error {
 	}
 	p.cmd = cmd
 	p.ptmx = ptmx
+	p.vt = vt10x.New(vt10x.WithSize(cols, rows), vt10x.WithWriter(ptmx))
 	p.running = true
-	p.lines = nil
-	p.cur = ""
+	p.lastCols = cols
+	p.lastRows = rows
+	p.ver.Add(1)
 	p.mu.Unlock()
 
-	go p.readLoop(ptmx)
+	go p.readLoop(ptmx, p.vt)
+	go p.notifyLoop(ptmx)
 	return nil
 }
 
-func (p *TermPane) readLoop(f *os.File) {
-	buf := make([]byte, 4096)
+// notifyLoop coalesces PTY output into at most ~30 redraws/sec so fast
+// output never floods the tcell event loop.
+func (p *TermPane) notifyLoop(f *os.File) {
+	ticker := time.NewTicker(33 * time.Millisecond)
+	defer ticker.Stop()
+	for range ticker.C {
+		p.mu.Lock()
+		alive := p.ptmx == f && p.running
+		p.mu.Unlock()
+		if !alive {
+			if p.dirty.Swap(false) && p.onOutput != nil {
+				p.onOutput()
+			}
+			return
+		}
+		if p.dirty.Swap(false) && p.onOutput != nil {
+			p.onOutput()
+		}
+	}
+}
+
+func (p *TermPane) readLoop(f *os.File, vt vt10x.Terminal) {
+	buf := make([]byte, 8192)
 	for {
 		n, err := f.Read(buf)
 		if n > 0 {
-			p.appendOutput(string(buf[:n]))
-			if p.onOutput != nil {
-				p.onOutput()
-			}
+			_, _ = vt.Write(buf[:n])
+			p.ver.Add(1)
+			p.dirty.Store(true)
 		}
 		if err != nil {
-			if err != io.EOF {
-				p.appendOutput("\n[term closed]\n")
+			if err == io.EOF {
+				_, _ = vt.Write([]byte("\r\n[term exited]\r\n"))
+			} else {
+				_, _ = vt.Write([]byte("\r\n[term closed]\r\n"))
 			}
+			p.ver.Add(1)
+			p.dirty.Store(true)
 			break
 		}
 	}
@@ -100,44 +148,28 @@ func (p *TermPane) readLoop(f *os.File) {
 		p.ptmx = nil
 	}
 	p.mu.Unlock()
-	if p.onOutput != nil {
-		p.onOutput()
-	}
 }
 
-func (p *TermPane) appendOutput(s string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		switch ch {
-		case '\n':
-			p.lines = append(p.lines, p.cur)
-			if len(p.lines) > p.maxLines {
-				p.lines = p.lines[len(p.lines)-p.maxLines:]
-			}
-			p.cur = ""
-		case '\r':
-			p.cur = ""
-		case '\b':
-			if len(p.cur) > 0 {
-				rs := []rune(p.cur)
-				p.cur = string(rs[:len(rs)-1])
-			}
-		default:
-			p.cur += string(ch)
-		}
-	}
-}
-
-// Resize updates the PTY window size if running.
+// Resize updates both the PTY window size and the vt10x cell grid when
+// dimensions actually change (avoiding SIGWINCH redraw loops).
 func (p *TermPane) Resize(cols, rows int) {
-	p.mu.Lock()
-	f := p.ptmx
-	p.mu.Unlock()
-	if f == nil || cols < 10 || rows < 3 {
+	if cols < 10 || rows < 3 {
 		return
 	}
+	p.mu.Lock()
+	f := p.ptmx
+	vt := p.vt
+	if f == nil || vt == nil || (cols == p.lastCols && rows == p.lastRows) {
+		p.mu.Unlock()
+		return
+	}
+	p.lastCols = cols
+	p.lastRows = rows
+	p.mu.Unlock()
+
+	vt.Lock()
+	vt.Resize(cols, rows)
+	vt.Unlock()
 	_ = pty.Setsize(f, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
 }
 
@@ -185,6 +217,10 @@ func (p *TermPane) HandleKey(e *tcell.EventKey) bool {
 		data = []byte("\x1b[H")
 	case tcell.KeyEnd:
 		data = []byte("\x1b[F")
+	case tcell.KeyPgUp:
+		data = []byte("\x1b[5~")
+	case tcell.KeyPgDn:
+		data = []byte("\x1b[6~")
 	case tcell.KeyCtrlC:
 		data = []byte{0x03}
 	case tcell.KeyCtrlD:
@@ -202,14 +238,17 @@ func (p *TermPane) HandleKey(e *tcell.EventKey) bool {
 	return true
 }
 
-// Close terminates the PTY shell and clears its handles.
+// Close terminates the PTY shell and clears its handles without blocking.
 func (p *TermPane) Close() {
 	p.mu.Lock()
 	cmd := p.cmd
 	f := p.ptmx
 	p.cmd = nil
 	p.ptmx = nil
+	p.vt = nil
 	p.running = false
+	p.lastCols = 0
+	p.lastRows = 0
 	p.mu.Unlock()
 
 	if f != nil {
@@ -217,11 +256,100 @@ func (p *TermPane) Close() {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		go func() { _, _ = cmd.Process.Wait() }()
 	}
 }
 
-// Render returns framed lines for the split terminal pane.
+// TermPaneHeight returns a responsive split-pane height (including
+// top/bottom borders) derived from ScreenLayout so the terminal
+// autoscales cleanly across desktop, compact, and short screens.
+func TermPaneHeight(layout ScreenLayout) int {
+	h := layout.Height / 3
+	switch {
+	case layout.Short:
+		if h < 4 {
+			h = 4
+		}
+		if h > 7 {
+			h = 7
+		}
+	case layout.Compact:
+		if h < 5 {
+			h = 5
+		}
+		if h > 10 {
+			h = 10
+		}
+	default:
+		if h < 6 {
+			h = 6
+		}
+		if h > 16 {
+			h = 16
+		}
+	}
+	return h
+}
+
+func vtColorSGR(c vt10x.Color, isBG bool) string {
+	if c == vt10x.DefaultFG || c == vt10x.DefaultBG || c == vt10x.DefaultCursor {
+		return ""
+	}
+	if c.ANSI() {
+		if isBG {
+			if c < 8 {
+				return fmt.Sprintf("%d", 40+int(c))
+			}
+			return fmt.Sprintf("%d", 100+int(c-8))
+		}
+		if c < 8 {
+			return fmt.Sprintf("%d", 30+int(c))
+		}
+		return fmt.Sprintf("%d", 90+int(c-8))
+	}
+	if c < 256 {
+		if isBG {
+			return fmt.Sprintf("48;5;%d", int(c))
+		}
+		return fmt.Sprintf("38;5;%d", int(c))
+	}
+	// 24-bit RGB color (0x00RRGGBB)
+	r := (c >> 16) & 0xff
+	g := (c >> 8) & 0xff
+	b := c & 0xff
+	if isBG {
+		return fmt.Sprintf("48;2;%d;%d;%d", r, g, b)
+	}
+	return fmt.Sprintf("38;2;%d;%d;%d", r, g, b)
+}
+
+func glyphSGR(g vt10x.Glyph, isCursor bool) string {
+	var codes []string
+	if g.Mode&vtAttrBold != 0 {
+		codes = append(codes, "1")
+	}
+	if g.Mode&vtAttrItalic != 0 {
+		codes = append(codes, "3")
+	}
+	if g.Mode&vtAttrUnderline != 0 {
+		codes = append(codes, "4")
+	}
+	if (g.Mode&vtAttrReverse != 0) != isCursor {
+		codes = append(codes, "7")
+	}
+	if fg := vtColorSGR(g.FG, false); fg != "" {
+		codes = append(codes, fg)
+	}
+	if bg := vtColorSGR(g.BG, true); bg != "" {
+		codes = append(codes, bg)
+	}
+	if len(codes) == 0 {
+		return ""
+	}
+	return "\x1b[" + strings.Join(codes, ";") + "m"
+}
+
+// Render returns framed lines containing the current vt10x screen grid.
 func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 	if width < 10 {
 		width = 10
@@ -230,6 +358,7 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 		maxRows = 4
 	}
 	bodyRows := maxRows - 2
+	bodyCols := width - 2
 
 	borderColor := t.Dim
 	hint := "Tab focus"
@@ -238,34 +367,88 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 		hint = "Tab chat"
 	}
 	label := " term · " + hint + " "
-	dashCount := width - len([]rune(label)) - 2
+	labelW := visibleLen(label)
+	if labelW > width-2 {
+		label = ClampLine(label, width-2)
+		labelW = visibleLen(label)
+	}
+	dashCount := width - labelW - 2
 	if dashCount < 0 {
 		dashCount = 0
-		label = ClampLine(label, width-2)
 	}
 	top := borderColor + "┌─" + label + strings.Repeat("─", dashCount) + Reset
 	bot := borderColor + "└" + strings.Repeat("─", width-1) + Reset
 
-	p.mu.Lock()
-	all := make([]string, len(p.lines)+1)
-	copy(all, p.lines)
-	all[len(p.lines)] = p.cur
-	p.mu.Unlock()
-
-	start := len(all) - bodyRows
-	if start < 0 {
-		start = 0
-	}
 	out := make([]string, 0, maxRows)
 	out = append(out, top)
-	for i := 0; i < bodyRows; i++ {
-		idx := start + i
-		line := ""
-		if idx < len(all) {
-			line = ClampLine(all[idx], width-2)
+
+	p.mu.Lock()
+	vt := p.vt
+	p.mu.Unlock()
+
+	if vt == nil {
+		for i := 0; i < bodyRows; i++ {
+			out = append(out, borderColor+"│"+Reset)
 		}
-		out = append(out, borderColor+"│"+Reset+" "+line)
+		out = append(out, bot)
+		return out
 	}
+
+	vt.Lock()
+	vtCols, vtRows := vt.Size()
+	cur := vt.Cursor()
+	showCursor := focused && vt.CursorVisible()
+	rows := vtRows
+	if rows > bodyRows {
+		rows = bodyRows
+	}
+	cols := vtCols
+	if cols > bodyCols {
+		cols = bodyCols
+	}
+
+	var sb strings.Builder
+	for y := 0; y < bodyRows; y++ {
+		sb.Reset()
+		sb.WriteString(borderColor)
+		sb.WriteString("│")
+		sb.WriteString(Reset)
+		sb.WriteByte(' ')
+
+		if y < rows {
+			// Find last non-blank / styled / cursor cell to avoid emitting trailing spaces.
+			last := -1
+			for x := cols - 1; x >= 0; x-- {
+				g := vt.Cell(x, y)
+				if (g.Char != 0 && g.Char != ' ') || g.BG != vt10x.DefaultBG || g.Mode&vtAttrReverse != 0 || (showCursor && cur.Y == y && cur.X == x) {
+					last = x
+					break
+				}
+			}
+			curStyle := ""
+			for x := 0; x <= last; x++ {
+				g := vt.Cell(x, y)
+				isCur := showCursor && cur.Y == y && cur.X == x
+				sgr := glyphSGR(g, isCur)
+				if sgr != curStyle {
+					if curStyle != "" {
+						sb.WriteString(Reset)
+					}
+					sb.WriteString(sgr)
+					curStyle = sgr
+				}
+				ch := g.Char
+				if ch == 0 {
+					ch = ' '
+				}
+				sb.WriteRune(ch)
+			}
+		}
+		sb.WriteString(Reset)
+		out = append(out, sb.String())
+	}
+	vt.Unlock()
+
 	out = append(out, bot)
 	return out
 }

@@ -56,6 +56,9 @@ func FormatToolCall(name string, args json.RawMessage, verbose bool) string {
 		return fmt.Sprintf("  %s·%s %sRunning%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
 	case "http_request":
 		return fmt.Sprintf("  %s·%s %sRequesting%s %s%s%s\n", Dim, Reset, Bold, Reset, Dim, target, Reset)
+	case "web":
+		verb, _, wTarget := webActionLabel(args)
+		return fmt.Sprintf("  %s·%s %s%s%s %s%s%s\n", Dim, Reset, Bold, verb, Reset, Dim, wTarget, Reset)
 	default:
 		return fmt.Sprintf("  %s·%s %s%s%s %s%s%s\n", Dim, Reset, Bold, name, Reset, Dim, target, Reset)
 	}
@@ -83,6 +86,13 @@ func ToolStatusLabel(name string, args json.RawMessage) string {
 		verb = "Running"
 	case "http_request":
 		verb = "Requesting"
+	case "web":
+		wVerb, _, wTarget := webActionLabel(args)
+		wTarget = clampRunes(wTarget, 48)
+		if wTarget == "" {
+			return wVerb
+		}
+		return wVerb + " " + wTarget
 	}
 	target := clampRunes(extractTarget(name, args), 48)
 	if target == "" {
@@ -283,6 +293,15 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 			return fmt.Sprintf("  %s× Request failed%s %s%s%s\n", t.Error, Reset, t.Dim, target, Reset)
 		}
 		return fmt.Sprintf("  %s·%s Requested %s%s%s%s%s\n", t.Dim, Reset, t.Dim, target, Reset, t.Dim, status+Reset)
+	case "web":
+		_, past, wTarget := webActionLabel(args)
+		if strings.HasPrefix(result, "error: ") {
+			return fmt.Sprintf("  %s× %s failed%s %s%s%s\n", t.Error, past, Reset, t.Dim, wTarget, Reset)
+		}
+		if wTarget != "" {
+			return fmt.Sprintf("  %s·%s %s %s%s%s\n", t.Dim, Reset, past, t.Dim, wTarget, Reset)
+		}
+		return fmt.Sprintf("  %s·%s %s\n", t.Dim, Reset, past)
 	default:
 		if strings.HasPrefix(result, "error: ") {
 			return fmt.Sprintf("  %s× %s%s %s%s%s\n", t.Error, name, Reset, t.Dim, target, Reset)
@@ -385,6 +404,36 @@ func ClampANSI(s string, max int) string {
 		out.WriteString(Reset)
 	}
 	return out.String()
+}
+
+func webActionLabel(args json.RawMessage) (present, past, target string) {
+	var p struct {
+		Action string `json:"action"`
+		Query  string `json:"query"`
+		URL    string `json:"url"`
+	}
+	_ = json.Unmarshal(args, &p)
+	clean := func(s string) string {
+		s = strings.Join(strings.Fields(s), " ")
+		if len(s) > 72 {
+			return s[:72] + "..."
+		}
+		return s
+	}
+	switch strings.ToLower(strings.TrimSpace(p.Action)) {
+	case "search":
+		return "Searching", "Searched", clean(p.Query)
+	case "fetch":
+		return "Reading page", "Read page", clean(p.URL)
+	default:
+		if p.Query != "" {
+			return "Searching", "Searched", clean(p.Query)
+		}
+		if p.URL != "" {
+			return "Reading page", "Read page", clean(p.URL)
+		}
+		return "Web", "Web", extractTarget("web", args)
+	}
 }
 
 func extractTarget(name string, args json.RawMessage) string {

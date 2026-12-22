@@ -13,12 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gdamore/tcell/v2"
 	"saki/internal/agent"
 	"saki/internal/config"
 	"saki/internal/llm"
 	"saki/internal/target"
 	"saki/internal/tui/components"
+
+	"github.com/gdamore/tcell/v2"
 )
 
 const (
@@ -42,7 +43,7 @@ var commands = []slashCommand{
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
 	{name: "/tools", desc: "list available tools"},
-	{name: "/term", desc: "toggle split-screen terminal pane"},
+	{name: "/terminal", desc: "toggle split-screen terminal pane"},
 	{name: "/help", desc: "show available commands"},
 	{name: "/exit", desc: "quit saki"},
 	{name: "/quit", desc: "quit saki"},
@@ -313,6 +314,11 @@ func Run(ctx context.Context, opts Options) error {
 			lt.SetOutsideWriteSource("tui-quickmenu")
 		}
 	}
+	defer func() {
+		if ap.termPane != nil {
+			ap.termPane.Close()
+		}
+	}()
 	ap.applySettings()
 
 	// Daemon-client mode: the daemon applies; this TUI only renders
@@ -452,6 +458,9 @@ func Run(ctx context.Context, opts Options) error {
 
 		case ev := <-termEvents:
 			switch e := ev.(type) {
+			case *tcell.EventInterrupt:
+				// Wakeup from background PTY output; draw() checks TermPane.Version().
+				ap.draw()
 			case *tcell.EventResize:
 				sv.Screen.Sync()
 				ap.recompose()
@@ -677,13 +686,18 @@ func (ap *app) drawFingerprint(w, h int, transcript string) string {
 	if ap.cmdLiveActive {
 		_, _ = fh.Write([]byte(ap.cmdLiveBuf.String()))
 	}
-	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t|%t|%#v",
+	var termVer uint64
+	if ap.termPane != nil {
+		termVer = ap.termPane.Version()
+	}
+	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t|%t|%#v|%t|%t|%d",
 		ap.theme, w, h, fh.Sum64(), string(ap.buf), ap.sessionID,
 		ap.cursor, ap.histIdx, ap.cmdSel, ap.spinFrame, ap.spinTick,
 		ap.running, ap.ctrlCHint, ap.escHint, ap.expanded,
 		ap.sv.ScrollOffset, ap.sv.SelectionKey(), ap.statusMsg,
 		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.pasting, ap.cmdLiveCmd, ap.fetching,
-		ap.remoteTasksFetching, ap.remoteTasks)
+		ap.remoteTasksFetching, ap.remoteTasks,
+		ap.termOpen, ap.termFocus, termVer)
 }
 
 func (ap *app) draw() {
@@ -954,13 +968,7 @@ func (ap *app) draw() {
 	}
 
 	if ap.termOpen && ap.termPane != nil {
-		paneH := h / 3
-		if paneH < 6 {
-			paneH = 6
-		}
-		if paneH > 14 {
-			paneH = 14
-		}
+		paneH := components.TermPaneHeight(components.ComputeScreenLayout(w, h))
 		ap.termPane.Resize(w-2, paneH-2)
 		for _, line := range ap.termPane.Render(ap.theme, w, paneH, ap.termFocus) {
 			addExtra(line)
@@ -1010,6 +1018,16 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 	if ap.termOpen && ap.termFocus && ap.termPane != nil {
 		if e.Key() == tcell.KeyTab {
 			ap.termFocus = false
+			return false
+		}
+		if !ap.termPane.Running() {
+			// Shell already exited; Tab/Esc closes focus cleanly.
+			if e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter {
+				ap.termOpen = false
+				ap.termFocus = false
+				ap.termPane.Close()
+				ap.termPane = nil
+			}
 			return false
 		}
 		ap.termPane.HandleKey(e)
@@ -1367,7 +1385,7 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		}
 		ap.recompose()
 		ap.sv.Screen.Sync()
-	case "/term":
+	case "/terminal":
 		if ap.termOpen {
 			ap.termOpen = false
 			ap.termFocus = false
@@ -1378,15 +1396,8 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 			return false
 		}
 		w, h := ap.sv.Screen.Size()
-		paneH := h / 3
-		if paneH < 6 {
-			paneH = 6
-		}
-		if paneH > 14 {
-			paneH = 14
-		}
+		paneH := components.TermPaneHeight(components.ComputeScreenLayout(w, h))
 		tp := components.NewTermPane(func() {
-			ap.lastDrawKey = ""
 			ap.sv.Screen.PostEvent(tcell.NewEventInterrupt(nil))
 		})
 		if err := tp.Start(w-2, paneH-2); err != nil {
