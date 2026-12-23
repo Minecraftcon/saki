@@ -69,6 +69,30 @@ func TestRemoteChatStream(t *testing.T) {
 	}
 }
 
+func TestRemoteChatStreamNoDone(t *testing.T) {
+	// Stream closes without a done event (daemon went away):
+	// must surface an error instead of ending the run silently.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		ev := agent.Event{Type: "assistant_delta", Content: "partial"}
+		b, _ := json.Marshal(ev)
+		_, _ = fmt.Fprintf(w, "event: assistant_delta\ndata: %s\n\n", b)
+	}))
+	defer srv.Close()
+
+	var events []agent.Event
+	_, err := newRemoteAPI(srv.URL).chatStream(context.Background(), "s", "hi", nil, func(ev agent.Event) {
+		events = append(events, ev)
+	})
+	if err == nil || !strings.Contains(err.Error(), "without completion") {
+		t.Fatalf("err = %v, want without-completion error", err)
+	}
+	last := events[len(events)-1]
+	if last.Type != "error" || !strings.Contains(last.Error, "without completion") {
+		t.Fatalf("last event = %+v, want error event", last)
+	}
+}
+
 func TestRemoteSessionTasksAndRegistry(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

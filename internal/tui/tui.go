@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -163,12 +164,25 @@ type app struct {
 	activeProvName  string
 	sessionID       string
 
-	transcript      strings.Builder
+	// Structured transcript parts (see parts.go). partsGen bumps on
+	// any append/toggle/reset; partsHash is a rolling FNV over
+	// appended content for O(1) draw fingerprints.
+	parts           []*part
+	partByID        map[string]*part
+	partsGen        uint64
+	partsHash       uint64
+	partsApproxLen  int
+	assembleKey     string
+	assembleVal     string
+	assembleSpans   []collapsibleSpan
+	themeGen        uint64
 	streamBuf       strings.Builder
 	streaming       bool
 	reasoningBuf    strings.Builder
 	reasoningActive bool
 	reasoningStart  time.Time
+	liveReasoning   *part // in-flight reasoning part (nil when not thinking)
+	runErrShown     bool  // an error event already surfaced this run
 	// Live compaction streaming (compaction_delta events -> draw block).
 	compactionBuf    strings.Builder
 	compactionActive bool
@@ -199,7 +213,7 @@ type app struct {
 	// land there): the last fetched session+usage (recompose() /
 	// contextUsage() replay from these instead of the local agent),
 	// the daemon's active model, and polled background tasks
-	// (resolveBackgroundMarkers). remoteSession is invalidated when
+	// (background-task parts). remoteSession is invalidated when
 	// a run finishes (the daemon session moved on); sessionFetchGen
 	// drops fetches that started before such an invalidation.
 	remoteSession     *agent.Session
@@ -232,27 +246,37 @@ type app struct {
 	spinFrame           int
 	spinTick            int
 
-	buf           []rune
-	draft         []rune
-	cursor        int
-	history       []string
-	histIdx       int
-	cmdSel        int
-	ctrlCHint     bool
-	ctrlCAt       time.Time
-	escHint       bool
-	escAt         time.Time
-	expanded      bool
-	pasting       bool
-	pasteStart    int
-	pasteEnd      int
-	activeQuick   components.QuickMenu
-	termPane      *components.TermPane
-	termOpen      bool
-	termFocus     bool
-	promptRegion  touchRegion
-	termRegion    touchRegion
-	pendingImages []llm.ImagePart
+	buf       []rune
+	draft     []rune
+	cursor    int
+	history   []string
+	histIdx   int
+	cmdSel    int
+	ctrlCHint bool
+	ctrlCAt   time.Time
+	escHint   bool
+	escAt     time.Time
+	expanded  bool
+	// Collapsible parts (see parts.go): per-content expand
+	// overrides, draw generation, assembled spans of the last
+	// frame, and in-flight tap candidates.
+	blockOverrides map[string]bool
+	blockSeq       int
+	blocksGen      int
+	blockSpans     []collapsibleSpan
+	tapX, tapY     int
+	tapAt          time.Time
+	tapMarker      string
+	pasting        bool
+	pasteStart     int
+	pasteEnd       int
+	activeQuick    components.QuickMenu
+	termPane       *components.TermPane
+	termOpen       bool
+	termFocus      bool
+	promptRegion   touchRegion
+	termRegion     touchRegion
+	pendingImages  []llm.ImagePart
 
 	// outsideAsks carries human-in-the-loop outside-write approval
 	// requests from the agent goroutine to the UI loop, which shows the
@@ -426,7 +450,10 @@ func Run(ctx context.Context, opts Options) error {
 			}
 			ap.draw()
 
-		case <-agentDone:
+		case runErr := <-agentDone:
+			ap.finalizeLiveReasoning("")
+			ap.noteRunError(runErr)
+			ap.runErrShown = false
 			ap.running = false
 			ap.runCancel = nil
 			if ap.remote != nil {
@@ -494,16 +521,39 @@ func Run(ctx context.Context, opts Options) error {
 					sv.ScrollDown(3)
 					ap.draw()
 				} else if btns&tcell.Button1 != 0 {
+					// Record a tap candidate for collapsible-block
+					// toggling; the toggle fires on release (below)
+					// so drag-selection starting on a block works.
+					ap.tapX, ap.tapY, ap.tapAt = mx, my, time.Now()
+					ap.tapMarker = ""
+					if !(ap.termOpen && mx >= ap.termRegion.left) {
+						ap.tapMarker = ap.markerAtRow(my)
+					}
 					if action := touchFocusAction(mx, my, ap.termOpen, ap.termRegion, ap.promptRegion); action != "" {
 						nextFocus := action == "term"
 						if nextFocus != ap.termFocus {
 							ap.termFocus = nextFocus
+							ap.tapMarker = ""
 							sv.ClearSelection()
 							ap.draw()
 							continue
 						}
 					}
 					if sv.HandleSelection(e) {
+						ap.draw()
+					}
+				} else if btns == 0 {
+					handled := sv.HandleSelection(e)
+					// Tap (press+release on the same cell, brief)
+					// on a thought/command block toggles just it.
+					if ap.tapMarker != "" && time.Since(ap.tapAt) < 600*time.Millisecond && my == ap.tapY && mx >= ap.tapX-1 && mx <= ap.tapX+1 {
+						ap.toggleBlock(ap.tapMarker)
+						sv.ClearSelection()
+						ap.draw()
+						continue
+					}
+					ap.tapMarker = ""
+					if handled {
 						ap.draw()
 					}
 				} else if sv.HandleSelection(e) {
@@ -521,7 +571,40 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 func (ap *app) appendTranscript(s string) {
-	ap.transcript.WriteString(s)
+	ap.appendRaw(s)
+}
+
+// noteRunError surfaces a run's terminal error in the transcript
+// when no error event already did (e.g. mid-stream SSE break or a
+// direct-mode run failure with no event). User-initiated cancels
+// (context.Canceled) stay silent. Called once per run from the
+// agentDone case; runErrShown is reset at each run start and set
+// by the "error" event handler.
+func (ap *app) noteRunError(err error) {
+	if err == nil || ap.runErrShown || errors.Is(err, context.Canceled) {
+		return
+	}
+	ap.runErrShown = true
+	ap.appendTranscript(fmt.Sprintf("\n%serror: %s%s\n\n", dim, err.Error(), reset))
+}
+
+// appendModelText appends model output ensuring exactly one blank
+// line separates it from whatever precedes it (tool calls/results,
+// thought blocks, user text) and one blank line follows it.
+func (ap *app) appendModelText(s string) {
+	switch {
+	case ap.partsEndBlankLine():
+		// already exactly one blank line
+	case ap.partsEndNewline():
+		ap.appendTranscript("\n")
+	case len(ap.parts) > 0:
+		ap.appendTranscript("\n\n")
+	}
+	ap.appendTranscript(s)
+	if !strings.HasSuffix(s, "\n") {
+		ap.appendTranscript("\n")
+	}
+	ap.appendTranscript("\n")
 }
 
 func (ap *app) handleAgentEvent(ev agent.Event) {
@@ -546,24 +629,32 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		if !ap.reasoningActive {
 			ap.reasoningActive = true
 			ap.reasoningStart = time.Now()
+			ap.startLiveReasoning(ev.Content)
+		} else {
+			ap.appendLiveReasoningDelta(ev.Content)
 		}
-		ap.reasoningBuf.WriteString(ev.Content)
 	case "reasoning":
 		if !ap.reasoningShown() {
+			ap.finalizeLiveReasoning(ev.Content)
 			ap.reasoningActive = false
 			ap.reasoningBuf.Reset()
 			return
 		}
-		if ap.reasoningActive {
+		if ap.liveReasoning != nil {
+			ap.finalizeLiveReasoning(ev.Content)
+		} else if ap.reasoningActive {
 			secs := int(time.Since(ap.reasoningStart).Seconds())
 			if secs < 1 {
 				secs = 1
 			}
-			w, _ := ap.sv.Screen.Size()
-			ap.appendTranscript(ap.formatReasoningBlock(ev.Content, secs, ap.expanded, w, false))
-			ap.reasoningActive = false
-			ap.reasoningBuf.Reset()
+			ap.appendReasoningBlock(ev.Content, secs)
+		} else {
+			// Final reasoning arrived without deltas (non-streaming
+			// provider): still show it as a block.
+			ap.appendReasoningBlock(ev.Content, 1)
 		}
+		ap.reasoningActive = false
+		ap.reasoningBuf.Reset()
 	case "assistant_delta":
 		ap.streaming = true
 		ap.streamBuf.WriteString(ev.Content)
@@ -639,15 +730,18 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 				delete(ap.pendingArgs, ev.ToolCall.ID)
 			}
 		}
-		// Fit diffs to the real terminal width and live Ctrl+O state.
-		w, _ := ap.sv.Screen.Size()
-		ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+		// Collapsible outputs (run_command, diffs) become tap-toggle
+		// markers; everything else renders inline as before.
+		if !ap.appendToolBlock(ev.ToolName, args, ev.ToolResult) {
+			w, _ := ap.sv.Screen.Size()
+			ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+		}
 		if ev.ToolName == "run_command" && strings.Contains(ev.ToolResult, `"status": "backgrounded"`) {
 			var bg struct {
 				TaskID string `json:"task_id"`
 			}
 			if json.Unmarshal([]byte(ev.ToolResult), &bg) == nil && bg.TaskID != "" {
-				ap.appendTranscript("\x00BG:" + bg.TaskID + "\x00\n")
+				ap.appendBackgroundPart(bg.TaskID)
 			}
 		}
 		if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" && ap.toolCount > 0 {
@@ -664,9 +758,9 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		ap.streamBuf.Reset()
 		if ap.markdownEnabled() {
 			w, _ := ap.sv.Screen.Size()
-			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ap.ui.MarkdownWidthThemed(ev.Content, w, ap.theme)))
+			ap.appendModelText(ap.ui.MarkdownWidthThemed(ev.Content, w, ap.theme))
 		} else {
-			ap.appendTranscript(fmt.Sprintf("\n%s\n\n", ev.Content))
+			ap.appendModelText(ev.Content)
 		}
 	case "task_done":
 		ap.appendTranscript(fmt.Sprintf("  %s·%s Task %s%s%s %s\n", ap.theme.Dim, reset, ap.theme.Accent, ev.ToolName, reset, ev.ToolResult))
@@ -675,6 +769,8 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		ap.statusMsg = ev.Content
 		ap.toolStart = time.Time{}
 	case "error":
+		ap.runErrShown = true
+		ap.finalizeLiveReasoning("")
 		ap.streaming = false
 		ap.streamBuf.Reset()
 		ap.reasoningActive = false
@@ -689,9 +785,8 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 
 // drawFingerprint identifies everything that can change what's on
 // screen; identical consecutive fingerprints let draw() skip the frame.
-func (ap *app) drawFingerprint(w, h int, transcript string) string {
+func (ap *app) drawFingerprint(w, h int) string {
 	fh := fnv.New64a()
-	_, _ = fh.Write([]byte(transcript))
 	_, _ = fh.Write([]byte(ap.streamBuf.String()))
 	if ap.reasoningActive {
 		_, _ = fh.Write([]byte(ap.reasoningBuf.String()))
@@ -706,14 +801,15 @@ func (ap *app) drawFingerprint(w, h int, transcript string) string {
 	if ap.termPane != nil {
 		termVer = ap.termPane.Version()
 	}
-	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t|%t|%#v|%t|%t|%d",
+	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t|%t|%#v|%t|%t|%d|%d|%x|%d|%d",
 		ap.theme, w, h, fh.Sum64(), string(ap.buf), ap.sessionID,
 		ap.cursor, ap.histIdx, ap.cmdSel, ap.spinFrame, ap.spinTick,
 		ap.running, ap.ctrlCHint, ap.escHint, ap.expanded,
 		ap.sv.ScrollOffset, ap.sv.SelectionKey(), ap.statusMsg,
 		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.pasting, ap.cmdLiveCmd, ap.fetching,
 		ap.remoteTasksFetching, ap.remoteTasks,
-		ap.termOpen, ap.termFocus, termVer)
+		ap.termOpen, ap.termFocus, termVer, ap.blocksGen,
+		ap.partsHash, ap.partsGen, ap.themeGen)
 }
 
 // termSideWidth returns the width of the side-by-side terminal pane
@@ -755,8 +851,7 @@ func (ap *app) draw() {
 	// lands on the same frame as a just-handled event). Rebuilding
 	// the transcript + re-parsing every wrapped line per frame is
 	// the main source of touch/key lag on mobile.
-	transcriptStr := ap.transcript.String()
-	drawKey := ap.drawFingerprint(w, h, transcriptStr)
+	drawKey := ap.drawFingerprint(w, h)
 	if drawKey != "" && drawKey == ap.lastDrawKey {
 		return
 	}
@@ -774,11 +869,16 @@ func (ap *app) draw() {
 	}
 	header := components.RenderBanner(ap.theme, cw, info)
 
-	transcript := header + transcriptStr
-	if ap.reasoningActive && ap.reasoningBuf.Len() > 0 {
-		secs := int(time.Since(ap.reasoningStart).Seconds())
-		transcript += ap.formatReasoningBlock(ap.reasoningBuf.String(), secs, ap.expanded, cw, true)
+	// Assemble structured parts (cached renders; cheap when only
+	// live buffers changed) and offset tap spans by the header.
+	partsText, spans := ap.assembleParts(cw)
+	headerLines := strings.Count(header, "\n")
+	ap.blockSpans = make([]collapsibleSpan, len(spans))
+	for i, sp := range spans {
+		ap.blockSpans[i] = collapsibleSpan{id: sp.id, start: sp.start + headerLines, end: sp.end + headerLines}
 	}
+
+	transcript := header + partsText
 	if ap.compactionActive && ap.compactionBuf.Len() > 0 {
 		// Live-streamed compaction summary (final block lands in the
 		// transcript on the "compaction" event, markdown-rendered).
@@ -787,7 +887,6 @@ func (ap *app) draw() {
 	if ap.cmdLiveActive && ap.cmdLiveBuf.Len() > 0 {
 		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), cw)
 	}
-	transcript = ap.resolveBackgroundMarkers(transcript, cw)
 	if ap.streaming && ap.streamBuf.Len() > 0 {
 		if ap.markdownEnabled() {
 			// Cache the glamour render of the streaming buffer:
@@ -1009,7 +1108,7 @@ func (ap *app) draw() {
 
 	var sideRows []string
 	if termCols > 0 && ap.termPane != nil {
-		ap.termPane.Resize(termCols-2, h-2)
+		ap.termPane.Resize(termCols-1, h-2)
 		sideRows = ap.termPane.Render(ap.theme, termCols, h, ap.termFocus)
 	}
 
@@ -1312,6 +1411,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 
 		ap.appendTranscript(ap.formatUserBlock(val))
 		ap.running = true
+		ap.runErrShown = false
 		ap.toolCount = 0
 		ap.statusMsg = ""
 		ap.toolStart = time.Time{}
@@ -1448,7 +1548,7 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		tp := components.NewTermPane(func() {
 			ap.sv.Screen.PostEvent(tcell.NewEventInterrupt(nil))
 		})
-		if err := tp.Start(termW-2, h-2); err != nil {
+		if err := tp.Start(termW-1, h-2); err != nil {
 			ap.appendTranscript(fmt.Sprintf("%sfailed to start terminal: %v%s\n\n", ap.theme.Error, err, reset))
 			return false
 		}
@@ -1631,7 +1731,7 @@ func (ap *app) startSessionFetch() {
 
 // ensureRemoteTasksFetch polls background tasks from the daemon at
 // most once a second (and only while a draw actually needs them —
-// see resolveBackgroundMarkers). Results land via asyncTasksGet.
+// see background-task parts). Results land via asyncTasksGet.
 func (ap *app) ensureRemoteTasksFetch() {
 	if ap.remote == nil || ap.remoteTasksFetching {
 		return
@@ -1767,7 +1867,7 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 				if sess.ID == ap.opts.SessionID || strings.HasPrefix(sess.ID, ap.opts.SessionID) {
 					ap.sessionID = sess.ID
 					ap.remoteSession = sess
-					ap.transcript.Reset()
+					ap.resetParts()
 					ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, sess.ID, reset))
 					ap.replaySession(sess)
 					break
@@ -1854,7 +1954,7 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 		if ap.pendingRecompose {
 			ap.pendingRecompose = false
 			if ap.remoteSession != nil && ap.remoteSession.ID == ap.sessionID && len(ap.remoteSession.Messages) > 1 {
-				ap.transcript.Reset()
+				ap.resetParts()
 				ap.replaySession(ap.remoteSession)
 			}
 		}
@@ -1935,7 +2035,7 @@ func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 			ap.remoteUsage = nil
 		}
 		ap.sessionID = resumed.ID
-		ap.transcript.Reset()
+		ap.resetParts()
 		ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, labels[idx], reset))
 		ap.replaySession(resumed)
 	}
@@ -2636,6 +2736,7 @@ func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- e
 		// its streamed events arrive through compactSession and
 		// the usual agentEvents/agentDone plumbing.
 		ap.running = true
+		ap.runErrShown = false
 		ap.statusMsg = "compacting"
 		ap.streamBuf.Reset()
 		ctx, cancel := context.WithCancel(ap.ctx)
@@ -2658,6 +2759,7 @@ func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- e
 	}
 	sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID)
 	ap.running = true
+	ap.runErrShown = false
 	ap.statusMsg = "compacting"
 	ap.streamBuf.Reset()
 	ctx, cancel := context.WithCancel(ap.ctx)
@@ -2896,7 +2998,7 @@ func (ap *app) recompose() {
 			if len(ap.remoteSession.Messages) <= 1 {
 				return
 			}
-			ap.transcript.Reset()
+			ap.resetParts()
 			ap.replaySession(ap.remoteSession)
 			return
 		}
@@ -2908,7 +3010,7 @@ func (ap *app) recompose() {
 	if len(sess.Messages) <= 1 {
 		return
 	}
-	ap.transcript.Reset()
+	ap.resetParts()
 	ap.replaySession(sess)
 }
 
@@ -2934,12 +3036,11 @@ func (ap *app) replaySession(sess *agent.Session) {
 			ap.appendTranscript(ap.formatUserBlock(m.Content))
 		case llm.RoleAssistant:
 			if m.Reasoning != "" {
-				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(ap.formatReasoningBlock(m.Reasoning, 0, ap.expanded, w, false))
+				ap.appendReasoningBlock(m.Reasoning, 0)
 			}
 			if m.Content != "" {
 				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidthThemed(m.Content, w, ap.theme)))
+				ap.appendModelText(ap.ui.MarkdownWidthThemed(m.Content, w, ap.theme))
 			}
 			for _, tc := range m.ToolCalls {
 				if tc.Name == "finish_response" && m.Content == "" {
@@ -2948,15 +3049,17 @@ func (ap *app) replaySession(sess *agent.Session) {
 					}
 					if err := json.Unmarshal(tc.Arguments, &p); err == nil && p.Text != "" {
 						w, _ := ap.sv.Screen.Size()
-						ap.appendTranscript(fmt.Sprintf("%s\n\n", ap.ui.MarkdownWidthThemed(p.Text, w, ap.theme)))
+						ap.appendModelText(ap.ui.MarkdownWidthThemed(p.Text, w, ap.theme))
 					}
 					continue
 				}
 				if ap.opts.Verbose {
 					ap.appendTranscript(ap.ui.ToolCall(tc.Name, tc.Arguments, true))
 				}
-				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(components.FormatToolResultView(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.expanded, ap.theme, w))
+				if !ap.appendToolBlock(tc.Name, tc.Arguments, toolResults[tc.ID]) {
+					w, _ := ap.sv.Screen.Size()
+					ap.appendTranscript(components.FormatToolResultView(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.expanded, ap.theme, w))
+				}
 			}
 		}
 	}
@@ -2968,6 +3071,7 @@ func (ap *app) applySettings() {
 	}
 	if name, ok := ap.settingsVals["appearance.theme"].(string); ok && name != "" {
 		ap.theme = components.ThemeByName(name)
+		ap.themeGen++
 		components.SetOverlayTheme(ap.theme)
 	}
 	if v, present := ap.settingsVals["appearance.term_bg"]; present {
@@ -3086,54 +3190,6 @@ func stripNonSGR(s string) string {
 		sb.WriteByte(s[i])
 	}
 	return sb.String()
-}
-
-func (ap *app) resolveBackgroundMarkers(transcript string, width int) string {
-	if !strings.Contains(transcript, "\x00BG:") {
-		return transcript
-	}
-	innerW := width - 6
-	if innerW < 24 {
-		innerW = 24
-	}
-	tasksByID := map[string]target.TaskInfo{}
-	if ap.remote != nil {
-		// Daemon-client mode: tasks live on the daemon. Poll them
-		// (throttled, off-loop) and render from the cached list —
-		// the async result re-enters draw() via the fingerprint.
-		ap.ensureRemoteTasksFetch()
-		for _, info := range ap.remoteTasks {
-			tasksByID[info.TaskID] = info
-		}
-	} else {
-		for _, tgt := range ap.opts.Agent.Registry().Targets() {
-			lt, ok := tgt.(*target.LocalTarget)
-			if !ok || lt.Tasks() == nil {
-				continue
-			}
-			for _, info := range lt.Tasks().List() {
-				tasksByID[info.TaskID] = info
-			}
-		}
-	}
-	lines := strings.Split(transcript, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if strings.HasPrefix(line, "\x00BG:") && strings.HasSuffix(line, "\x00") {
-			id := line[len("\x00BG:") : len(line)-1]
-			info, ok := tasksByID[id]
-			if !ok {
-				continue
-			}
-			block := ap.formatSingleBackgroundTask(info, innerW)
-			if block != "" {
-				out = append(out, strings.TrimSuffix(block, "\n"))
-			}
-			continue
-		}
-		out = append(out, line)
-	}
-	return strings.Join(out, "\n")
 }
 
 func (ap *app) formatSingleBackgroundTask(info target.TaskInfo, innerW int) string {

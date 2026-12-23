@@ -207,7 +207,7 @@ func TestStartFetchModelsUnsetEnvVar(t *testing.T) {
 	if ap.fetching {
 		t.Fatal("fetching = true, want aborted before fetch")
 	}
-	if tr := ap.transcript.String(); !strings.Contains(tr, "env var SAKI_TEST_MISSING_KEY is not set") {
+	if tr := ap.partsString(80); !strings.Contains(tr, "env var SAKI_TEST_MISSING_KEY is not set") {
 		t.Fatalf("transcript = %q, want env var warning", tr)
 	}
 }
@@ -230,7 +230,7 @@ func TestSwitchToModelDirect(t *testing.T) {
 	if st.Provider != "NVIDIA NIM" || st.Model != "nemotron-1" {
 		t.Errorf("state.json = %+v, want NVIDIA NIM/nemotron-1", st)
 	}
-	if tr := ap.transcript.String(); !strings.Contains(tr, "provider -> NVIDIA NIM; model -> nemotron-1") {
+	if tr := ap.partsString(80); !strings.Contains(tr, "provider -> NVIDIA NIM; model -> nemotron-1") {
 		t.Errorf("transcript = %q, want combined switch line", tr)
 	}
 }
@@ -315,7 +315,7 @@ func TestFetchFailureManualFallback(t *testing.T) {
 		err:      errors.New("GET https://integrate.api.nvidia.com/v1/models: HTTP 401: bad key"),
 	})
 
-	tr := ap.transcript.String()
+	tr := ap.partsString(80)
 	if !strings.Contains(tr, "HTTP 401") || !strings.Contains(tr, "bad key") {
 		t.Fatalf("transcript = %q, want exact fetch cause", tr)
 	}
@@ -392,7 +392,7 @@ func TestApplyFetchedModelsZeroManualFallback(t *testing.T) {
 
 	ap.applyFetchedModels("openai", "https://api.openai.com/v1", nil)
 
-	if tr := ap.transcript.String(); !strings.Contains(tr, "no models returned by https://api.openai.com/v1") {
+	if tr := ap.partsString(80); !strings.Contains(tr, "no models returned by https://api.openai.com/v1") {
 		t.Fatalf("transcript = %q, want zero-models cause", tr)
 	}
 	if ap.opts.Agent.Model() != "only-model" {

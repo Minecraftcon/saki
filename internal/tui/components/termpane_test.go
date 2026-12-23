@@ -65,6 +65,56 @@ func TestTermPaneEscapeHandlingAndClear(t *testing.T) {
 	}
 }
 
+func TestTermPaneFrameShape(t *testing.T) {
+	for _, th := range []Theme{Themes[0], Themes[0].WithTermBgHex("#1a1b26")} {
+		for _, w := range []int{40, 20, 10} {
+			p := NewTermPane(nil)
+			p.vt = vt10x.New(vt10x.WithSize(38, 4))
+			_, _ = p.vt.Write([]byte("hello\r\nworld"))
+			rows := p.Render(th, w, 6, true)
+			if len(rows) != 6 {
+				t.Fatalf("w=%d rows=%d, want 6", w, len(rows))
+			}
+			for i, row := range rows {
+				if got := visibleLen(row); got != w {
+					t.Errorf("w=%d row %d visible width=%d, want %d: %q", w, i, got, w, row)
+				}
+			}
+			// First-design frame: top line with a rounded top-left
+			// corner, straight left line, bottom line, no right
+			// border and no other corners.
+			joined := strings.Join(rows, "\n")
+			for _, glyph := range []string{"┌", "┐", "└", "┘", "╮", "╰", "╯"} {
+				// └ is the bottom-left corner and is expected; it is
+				// checked separately below, so exclude it here.
+				if glyph == "└" {
+					continue
+				}
+				if strings.Contains(joined, glyph) {
+					t.Errorf("w=%d unexpected border glyph %q in render: %q", w, glyph, joined)
+				}
+			}
+			if !strings.HasPrefix(stripANSI(rows[0]), "╭") {
+				t.Errorf("w=%d header missing rounded top-left corner: %q", w, rows[0])
+			}
+			if plain := stripANSI(rows[len(rows)-1]); !strings.HasPrefix(plain, "└") || strings.Trim(plain[3:], "─") != "" {
+				t.Errorf("w=%d bottom line wrong: %q", w, plain)
+			}
+			for i := 1; i < len(rows)-1; i++ {
+				if plain := stripANSI(rows[i]); !strings.HasPrefix(plain, "│") {
+					t.Errorf("w=%d body row %d missing left line: %q", w, i, plain)
+				}
+			}
+			if w >= 20 && !strings.Contains(rows[0], "─") {
+				t.Errorf("w=%d header row missing its rule: %q", w, rows[0])
+			}
+			if !strings.Contains(rows[1], "hello") {
+				t.Errorf("w=%d body content lost: %q", w, rows[1])
+			}
+		}
+	}
+}
+
 func TestTermPaneBackground(t *testing.T) {
 	th := Themes[0].WithTermBgHex("#1a1b26")
 	if th.TermBgRGB != (RGB{26, 27, 38}) || th.TermBgCode() != "48;2;26;27;38" {

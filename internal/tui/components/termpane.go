@@ -377,34 +377,46 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 	if maxRows < 4 {
 		maxRows = 4
 	}
+	// Frame: top line (rounded top-left corner), straight left line,
+	// and a bottom line. No right border — it sits at the screen edge.
 	bodyRows := maxRows - 2
-	bodyCols := width - 2
+	shellCols := width - 1
+	if shellCols < 1 {
+		shellCols = 1
+	}
 
 	borderColor := t.Dim
 	hint := "Tab focus"
+	labelStyle := t.Dim
 	if focused {
 		borderColor = t.Accent
 		hint = "Tab chat"
+		labelStyle = t.Accent + t.Bold
 	}
 	label := " term · " + hint + " "
 	labelW := visibleLen(label)
-	if labelW > width-2 {
-		label = ClampLine(label, width-2)
+	// Reserve room for the rounded corner + dash ("╭─").
+	if maxLabel := width - 2; labelW > maxLabel {
+		if maxLabel < 0 {
+			maxLabel = 0
+		}
+		label = ClampLine(label, maxLabel)
 		labelW = visibleLen(label)
 	}
 	dashCount := width - labelW - 2
 	if dashCount < 0 {
 		dashCount = 0
 	}
-	// Optional pane background: fills the whole frame, applied to
-	// cells whose own background is default (explicit app colors win).
+	// Optional pane background: fills the frame and cells whose own
+	// background is default (explicit app colors win).
 	bgSeq := t.TermBgANSI()
 	bgCode := t.TermBgCode()
-	top := borderColor + bgSeq + "┌─" + label + strings.Repeat("─", dashCount) + Reset
+	header := borderColor + bgSeq + "╭─" + labelStyle + label + borderColor + bgSeq +
+		strings.Repeat("─", dashCount) + Reset
 	bot := borderColor + bgSeq + "└" + strings.Repeat("─", width-1) + Reset
 
 	out := make([]string, 0, maxRows)
-	out = append(out, top)
+	out = append(out, header)
 
 	p.mu.Lock()
 	vt := p.vt
@@ -412,11 +424,7 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 
 	if vt == nil {
 		for i := 0; i < bodyRows; i++ {
-			row := borderColor + "│" + Reset
-			if bgSeq != "" {
-				row = borderColor + "│" + bgSeq + strings.Repeat(" ", bodyCols+1) + Reset
-			}
-			out = append(out, row)
+			out = append(out, borderColor+bgSeq+"│"+bgSeq+strings.Repeat(" ", shellCols)+Reset)
 		}
 		out = append(out, bot)
 		return out
@@ -431,24 +439,23 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 		rows = bodyRows
 	}
 	cols := vtCols
-	if cols > bodyCols {
-		cols = bodyCols
+	if cols > shellCols {
+		cols = shellCols
 	}
 
 	var sb strings.Builder
 	for y := 0; y < bodyRows; y++ {
 		sb.Reset()
-		sb.WriteString(borderColor)
-		sb.WriteString("│")
-		sb.WriteString(Reset)
+		// Straight left line (border colour, pane bg behind it).
+		sb.WriteString(borderColor + bgSeq + "│")
 		if bgSeq != "" {
 			sb.WriteString(bgSeq)
 		}
-		sb.WriteByte(' ')
 
-		if y >= rows && bgSeq != "" {
-			// Blank row below the vt grid: fill with the pane bg.
-			sb.WriteString(strings.Repeat(" ", bodyCols))
+		if y >= rows {
+			// Blank row below the vt grid: fill the shell columns
+			// (with the pane bg when set) so the right border aligns.
+			sb.WriteString(strings.Repeat(" ", shellCols))
 		}
 		if y < rows {
 			// Find last non-blank / styled / cursor cell to avoid emitting trailing spaces.
@@ -489,12 +496,17 @@ func (p *TermPane) Render(t Theme, width, maxRows int, focused bool) []string {
 				}
 				sb.WriteRune(ch)
 			}
-			if bgSeq != "" {
-				// Pad past the vt grid (cols < bodyCols) with bg.
-				if curStyle != bgSeq {
-					sb.WriteString(bgSeq)
+			// Pad to the full shell width (bg-filled when a pane bg
+			// is set) so every row spans the pane.
+			if pad := shellCols - (last + 1); pad > 0 {
+				if bgSeq != "" {
+					if curStyle != bgSeq {
+						sb.WriteString(bgSeq)
+					}
+				} else {
+					sb.WriteString(Reset)
 				}
-				sb.WriteString(strings.Repeat(" ", max(0, bodyCols-cols)))
+				sb.WriteString(strings.Repeat(" ", pad))
 			}
 		}
 		sb.WriteString(Reset)

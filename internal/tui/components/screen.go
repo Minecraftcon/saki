@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -186,12 +187,16 @@ type ScreenView struct {
 	// and re-wrapped the entire scrollback.
 	wrapCache    map[string][][]StyledCell
 	wrapCacheKey string
-	selecting    bool
-	hasSel       bool
-	selStartX    int
-	selStartY    int
-	selEndX      int
-	selEndY      int
+	// lastRowLine maps each screen row of the most recent Render to
+	// the logical (unwrapped) transcript line index drawn there, or
+	// -1 for prompt/extra/blank rows. Used for tap hit-testing.
+	lastRowLine []int
+	selecting   bool
+	hasSel      bool
+	selStartX   int
+	selStartY   int
+	selEndX     int
+	selEndY     int
 }
 
 // HandleSelection processes Button1 mouse events for virtualized drag-to-select & copy.
@@ -387,10 +392,34 @@ func (sv *ScreenView) SelectionKey() string {
 	return fmt.Sprintf("%t|%t|%d,%d,%d,%d", sv.selecting, sv.hasSel, sv.selStartX, sv.selStartY, sv.selEndX, sv.selEndY)
 }
 
+// LogicalLineAtRow returns the logical (unwrapped) transcript line
+// index drawn at screen row y on the most recent Render, or -1 if
+// that row is prompt/extra chrome (or no frame has been rendered).
+func (sv *ScreenView) LogicalLineAtRow(y int) int {
+	if y < 0 || y >= len(sv.lastRowLine) {
+		return -1
+	}
+	return sv.lastRowLine[y]
+}
+
+// logicalLineForRow maps a flattened wrapped-row index to its
+// logical line index using per-line start offsets.
+func logicalLineForRow(row int, starts []int) int {
+	if row < 0 || len(starts) == 0 {
+		return -1
+	}
+	i := sort.Search(len(starts), func(i int) bool { return starts[i] > row }) - 1
+	if i < 0 {
+		return -1
+	}
+	return i
+}
+
 // wrapTranscript wraps transcript text with a per-line cache: lines
 // unchanged since the last frame reuse their wrapped rows instead of
-// being re-parsed from ANSI on every frame.
-func (sv *ScreenView) wrapTranscript(text string, width int) [][]StyledCell {
+// being re-parsed from ANSI on every frame. It also returns the
+// wrapped-row start offset of each logical line.
+func (sv *ScreenView) wrapTranscript(text string, width int) ([][]StyledCell, []int) {
 	if width < 1 {
 		width = 1
 	}
@@ -400,7 +429,9 @@ func (sv *ScreenView) wrapTranscript(text string, width int) [][]StyledCell {
 		sv.wrapCacheKey = cacheKey
 	}
 	var out [][]StyledCell
+	var starts []int
 	for _, raw := range strings.Split(text, "\n") {
+		starts = append(starts, len(out))
 		if rows, ok := sv.wrapCache[raw]; ok {
 			out = append(out, rows...)
 			continue
@@ -412,7 +443,7 @@ func (sv *ScreenView) wrapTranscript(text string, width int) [][]StyledCell {
 		sv.wrapCache[raw] = rows
 		out = append(out, rows...)
 	}
-	return out
+	return out, starts
 }
 
 // Render draws transcript + prompt + extra (suggestions/spinner/hints) using natural inline flow.
@@ -451,8 +482,9 @@ func (sv *ScreenView) render(transcript string, promptRows [][]StyledCell, extra
 	}
 
 	var tRows [][]StyledCell
+	var lineStarts []int
 	if transcript != "" {
-		tRows = sv.wrapTranscript(transcript, chatW)
+		tRows, lineStarts = sv.wrapTranscript(transcript, chatW)
 	}
 	// If the user is scrolled up, compensate for newly appended lines so
 	// their viewport stays anchored on the exact text they are reading.
@@ -476,6 +508,7 @@ func (sv *ScreenView) render(transcript string, promptRows [][]StyledCell, extra
 	}
 
 	var visibleTranscript [][]StyledCell
+	visStart := 0
 	if len(tRows) <= availForTranscript {
 		visibleTranscript = tRows
 		sv.ScrollOffset = 0
@@ -486,7 +519,13 @@ func (sv *ScreenView) render(transcript string, promptRows [][]StyledCell, extra
 			start = 0
 			end = availForTranscript
 		}
+		visStart = start
 		visibleTranscript = tRows[start:end]
+	}
+	// Reset the row->logical-line map for this frame.
+	sv.lastRowLine = make([]int, h)
+	for i := range sv.lastRowLine {
+		sv.lastRowLine[i] = -1
 	}
 
 	// Natural inline flow: rows start at y=0 and prompt sits right below transcript.
@@ -508,8 +547,11 @@ func (sv *ScreenView) render(transcript string, promptRows [][]StyledCell, extra
 		y++
 	}
 
-	for _, row := range visibleTranscript {
+	for i, row := range visibleTranscript {
 		drawRow(row)
+		if y-1 >= 0 && y-1 < len(sv.lastRowLine) {
+			sv.lastRowLine[y-1] = logicalLineForRow(visStart+i, lineStarts)
+		}
 	}
 	promptStartY := y
 	sv.lastPromptY = promptStartY

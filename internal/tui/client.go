@@ -219,6 +219,7 @@ func (r *remoteAPI) chatStream(ctx context.Context, sessionID, message string, i
 		return out.Reply, nil
 	}
 	reply := ""
+	sawDone := false
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for scanner.Scan() {
@@ -236,13 +237,27 @@ func (r *remoteAPI) chatStream(ctx context.Context, sessionID, message string, i
 		}
 		if ev.Type == "done" {
 			reply = ev.Content
+			sawDone = true
 		}
 		if onEvent != nil {
 			onEvent(ev)
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if ctx.Err() == nil && onEvent != nil {
+			onEvent(agent.Event{Type: "error", Error: err.Error()})
+		}
 		return reply, err
+	}
+	if !sawDone && ctx.Err() == nil {
+		// Stream ended cleanly but the daemon never signalled
+		// completion (daemon stopped/restarted, proxy timeout):
+		// surface it instead of silently ending the run.
+		msg := "stream ended without completion (daemon disconnected?)"
+		if onEvent != nil {
+			onEvent(agent.Event{Type: "error", Error: msg})
+		}
+		return reply, fmt.Errorf("%s", msg)
 	}
 	return reply, nil
 }

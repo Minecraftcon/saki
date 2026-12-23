@@ -103,7 +103,7 @@ func TestPickProviderAddNewFormCancel(t *testing.T) {
 	if ap.fetching {
 		t.Fatal("fetch started despite Esc cancel")
 	}
-	if tr := ap.transcript.String(); strings.Contains(tr, "NopeProv") {
+	if tr := ap.partsString(80); strings.Contains(tr, "NopeProv") {
 		t.Fatalf("transcript = %q, want no trace of the cancelled provider", tr)
 	}
 }
