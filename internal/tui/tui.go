@@ -18,6 +18,7 @@ import (
 	"saki/internal/agent"
 	"saki/internal/config"
 	"saki/internal/llm"
+	"saki/internal/skills"
 	"saki/internal/target"
 	"saki/internal/tui/components"
 
@@ -44,6 +45,7 @@ var commands = []slashCommand{
 	{name: "/compact", desc: "compact context (auto at 85% full)"},
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
+	{name: "/skills", desc: "list loaded skills"},
 	{name: "/tools", desc: "list available tools"},
 	{name: "/terminal", desc: "toggle split-screen terminal pane"},
 	{name: "/help", desc: "show available commands"},
@@ -1029,6 +1031,7 @@ func (ap *app) draw() {
 			promptText := "> " + rawBuf
 			var curLine []components.StyledCell
 			baseRunes := []rune(promptText)
+			inFileTag := pillRuneMask(baseRunes, defaultMentionPrefixes)
 			for idx, r := range baseRunes {
 				if r == '\n' {
 					innerRows = append(innerRows, curLine)
@@ -1038,6 +1041,8 @@ func (ap *app) draw() {
 				st := ap.sv.BaseStyle
 				if idx < 2 {
 					st = st.Bold(true)
+				} else if inFileTag[idx] {
+					st = st.Bold(true).Reverse(true)
 				}
 				curLine = append(curLine, components.StyledCell{R: r, Style: st})
 				if len(curLine) >= cw {
@@ -1179,6 +1184,7 @@ const hintWindow = 2 * time.Second
 func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agentDone chan<- error) bool {
 	if ap.activeQuick != nil {
 		if consumed, done := ap.activeQuick.HandleKey(e); consumed {
+			ap.lastDrawKey = ""
 			if done {
 				ap.activeQuick = nil
 			}
@@ -1336,9 +1342,12 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 
 	case tcell.KeyBackspace, tcell.KeyBackspace2:
 		if ap.cursor > 0 {
-			ap.buf = append(ap.buf[:ap.cursor-1], ap.buf[ap.cursor:]...)
-			ap.cursor--
+			if !ap.deleteFileTagAtCursor() {
+				ap.buf = append(ap.buf[:ap.cursor-1], ap.buf[ap.cursor:]...)
+				ap.cursor--
+			}
 			ap.cmdSel = 0
+			ap.syncFileQuickMenu()
 		}
 		return false
 
@@ -1463,7 +1472,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 				})
 			}
 			agentDone <- err
-		}(val, imgs)
+		}(expandMentionNotifications(val), imgs)
 		return false
 
 	case tcell.KeyRune:
@@ -1477,6 +1486,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		ap.buf = append(ap.buf[:ap.cursor], append([]rune{r}, ap.buf[ap.cursor:]...)...)
 		ap.cursor++
 		ap.cmdSel = 0
+		ap.syncFileQuickMenu()
 		return false
 	}
 	return false
@@ -1500,6 +1510,28 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 	case "/help":
 		for _, c := range commands {
 			ap.appendTranscript(fmt.Sprintf("  %s%-10s%s %s%s%s\n", bold, c.name, reset, dim, c.desc, reset))
+		}
+		ap.appendTranscript("\n")
+	case "/skills":
+		var list []skills.Skill
+		if ap.remote != nil {
+			ctx, cancel := context.WithTimeout(ap.ctx, 5*time.Second)
+			got, err := ap.remote.listSkills(ctx)
+			cancel()
+			if err != nil {
+				ap.appendTranscript(fmt.Sprintf("%serror fetching skills: %v%s\n\n", dim, err, reset))
+				return false
+			}
+			list = got
+		} else {
+			list = skills.Load(ap.targetRoot()).Skills
+		}
+		if len(list) == 0 {
+			ap.appendTranscript(fmt.Sprintf("%sno skills loaded%s\n\n", dim, reset))
+			return false
+		}
+		for _, sk := range list {
+			ap.appendTranscript(fmt.Sprintf("  %s%-18s%s %s%s%s\n", bold, sk.Name, reset, dim, sk.Description, reset))
 		}
 		ap.appendTranscript("\n")
 	case "/targets":
@@ -2116,7 +2148,14 @@ func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 				continue
 			}
 			target.Name = newName
-			if ap.remote == nil && ap.opts.Store != nil {
+			if ap.remote != nil {
+				ctx, cancel := context.WithTimeout(ap.ctx, 10*time.Second)
+				err := ap.remote.renameSession(ctx, target.ID, newName)
+				cancel()
+				if err != nil {
+					ap.appendTranscript(fmt.Sprintf("%srename failed: %v%s\n\n", dim, err, reset))
+				}
+			} else if ap.opts.Store != nil {
 				if err := ap.opts.Store.Rename(target.ID, newName); err != nil {
 					ap.appendTranscript(fmt.Sprintf("%srename failed: %v%s\n\n", dim, err, reset))
 				}
@@ -2129,7 +2168,14 @@ func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 			delSet := make(map[string]bool, len(ids))
 			for _, id := range ids {
 				delSet[id] = true
-				if ap.remote == nil && ap.opts.Store != nil {
+				if ap.remote != nil {
+					ctx, cancel := context.WithTimeout(ap.ctx, 10*time.Second)
+					err := ap.remote.deleteSession(ctx, id)
+					cancel()
+					if err != nil {
+						ap.appendTranscript(fmt.Sprintf("%sdelete failed: %v%s\n\n", dim, err, reset))
+					}
+				} else if ap.opts.Store != nil {
 					if err := ap.opts.Store.Delete(id); err != nil {
 						ap.appendTranscript(fmt.Sprintf("%sdelete failed: %v%s\n\n", dim, err, reset))
 					}
@@ -2145,6 +2191,169 @@ func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 		}
 	}
 	ap.appendTranscript(fmt.Sprintf("%sno saved sessions for this directory%s\n\n", dim, reset))
+}
+
+func (ap *app) targetRoot() string {
+	if ap.opts.Agent != nil && ap.opts.Agent.Registry() != nil {
+		for _, t := range ap.opts.Agent.Registry().Targets() {
+			if rp, ok := t.(interface{ Root() string }); ok {
+				if r := rp.Root(); r != "" {
+					return r
+				}
+			}
+		}
+	}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		return wd
+	}
+	return "."
+}
+
+func (ap *app) syncFileQuickMenu() {
+	prefix := string(ap.buf[:ap.cursor])
+	idx := strings.LastIndex(prefix, "@")
+	if idx < 0 || (idx > 0 && prefix[idx-1] != ' ' && prefix[idx-1] != '\n') {
+		if _, ok := ap.activeQuick.(*components.FileQuickMenu); ok {
+			ap.activeQuick = nil
+		}
+		return
+	}
+	query := prefix[idx+1:]
+	if strings.ContainsAny(query, " \t\n") {
+		if _, ok := ap.activeQuick.(*components.FileQuickMenu); ok {
+			ap.activeQuick = nil
+		}
+		return
+	}
+	if fm, ok := ap.activeQuick.(*components.FileQuickMenu); ok {
+		fm.Query = query
+		return
+	}
+	var fm *components.FileQuickMenu
+	if ap.remote != nil {
+		ctx, cancel := context.WithTimeout(ap.ctx, 5*time.Second)
+		files, err := ap.remote.listFiles(ctx, "", 1000)
+		cancel()
+		if err == nil {
+			fm = &components.FileQuickMenu{
+				Pos:        components.QuickMenuBelow,
+				MaxVisible: 8,
+				Entries:    files,
+			}
+		}
+	}
+	if fm == nil {
+		fm = components.NewFileQuickMenu(ap.targetRoot(), components.QuickMenuBelow)
+	}
+	fm.Query = query
+	fm.OnSelect = func(entry components.FileEntry) {
+		curPrefix := string(ap.buf[:ap.cursor])
+		atIdx := strings.LastIndex(curPrefix, "@")
+		if atIdx >= 0 {
+			bubble := []rune(fmt.Sprintf("[file: %s] ", entry.Path))
+			before := []rune(curPrefix[:atIdx])
+			afterRunes := ap.buf[ap.cursor:]
+			ap.buf = append(before, append(bubble, afterRunes...)...)
+			ap.cursor = len(before) + len(bubble)
+		}
+		ap.activeQuick = nil
+	}
+	fm.OnCancel = func() {
+		ap.activeQuick = nil
+	}
+	ap.activeQuick = fm
+}
+
+type mentionSpec struct {
+	Prefix string
+	Label  string
+}
+
+var defaultMentionSpecs = []mentionSpec{
+	{Prefix: "[file: ", Label: "User mentioned file"},
+}
+
+var defaultMentionPrefixes = []string{"[file: "}
+
+func (ap *app) deleteFileTagAtCursor() bool {
+	prefix := string(ap.buf[:ap.cursor])
+	trimmed := strings.TrimSuffix(prefix, " ")
+	if !strings.HasSuffix(trimmed, "]") {
+		return false
+	}
+	bestStart := -1
+	for _, p := range defaultMentionPrefixes {
+		if idx := strings.LastIndex(trimmed, p); idx > bestStart {
+			bestStart = idx
+		}
+	}
+	if bestStart < 0 {
+		return false
+	}
+	if strings.IndexByte(trimmed[bestStart:len(trimmed)-1], ']') >= 0 {
+		return false
+	}
+	before := []rune(prefix[:bestStart])
+	after := ap.buf[ap.cursor:]
+	ap.buf = append(before, after...)
+	ap.cursor = len(before)
+	return true
+}
+
+func pillRuneMask(rs []rune, prefixes []string) []bool {
+	mask := make([]bool, len(rs))
+	s := string(rs)
+	for _, p := range prefixes {
+		off := 0
+		for {
+			start := strings.Index(s[off:], p)
+			if start < 0 {
+				break
+			}
+			absStart := off + start
+			endRel := strings.IndexByte(s[absStart:], ']')
+			if endRel < 0 {
+				break
+			}
+			absEnd := absStart + endRel + 1
+			rStart := len([]rune(s[:absStart]))
+			rEnd := len([]rune(s[:absEnd]))
+			for i := rStart; i < rEnd && i < len(mask); i++ {
+				mask[i] = true
+			}
+			off = absEnd
+		}
+	}
+	return mask
+}
+
+// expandMentionNotifications appends one <system-notification> per
+// [kind: ...] UI pill so the model receives each mentioned item separately.
+func expandMentionNotifications(val string) string {
+	var notes []string
+	for _, spec := range defaultMentionSpecs {
+		rest := val
+		for {
+			start := strings.Index(rest, spec.Prefix)
+			if start < 0 {
+				break
+			}
+			rest = rest[start+len(spec.Prefix):]
+			end := strings.IndexByte(rest, ']')
+			if end < 0 {
+				break
+			}
+			name := strings.TrimSpace(rest[:end])
+			if name != "" {
+				notes = append(notes, fmt.Sprintf("<system-notification>%s: %s</system-notification>", spec.Label, name))
+			}
+			rest = rest[end+1:]
+		}
+	}
+	if len(notes) == 0 {
+		return val
+	}
+	return val + "\n\n" + strings.Join(notes, "\n")
 }
 
 func shortenHomePath(p string) string {

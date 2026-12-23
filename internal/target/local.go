@@ -207,6 +207,9 @@ type LocalTarget struct {
 	unsafe bool
 }
 
+// Root returns the configured workspace root directory for this local target.
+func (l *LocalTarget) Root() string { return l.root }
+
 // SetOutsideWriteApprover installs the human-in-the-loop approver consulted
 // for writes outside the workspace root (nil = deny outside writes).
 func (l *LocalTarget) SetOutsideWriteApprover(fn OutsideWriteApprover) {

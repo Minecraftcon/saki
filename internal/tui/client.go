@@ -17,6 +17,7 @@ import (
 	"saki/internal/config"
 	"saki/internal/llm"
 	"saki/internal/netx"
+	"saki/internal/skills"
 	"saki/internal/target"
 )
 
@@ -112,6 +113,35 @@ func createProviderViaServer(ctx context.Context, serverURL string, add *pending
 }
 
 // ---- remoteAPI: full daemon client used in --server mode ----
+
+func (c *remoteAPI) listSkills(ctx context.Context) ([]skills.Skill, error) {
+	var res struct {
+		Skills []skills.Skill `json:"skills"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/skills", nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Skills, nil
+}
+
+func (c *remoteAPI) listFiles(ctx context.Context, query string, limit int) ([]target.WorkspaceFile, error) {
+	u := fmt.Sprintf("/v1/files?q=%s&limit=%d", url.QueryEscape(query), limit)
+	var res struct {
+		Files []target.WorkspaceFile `json:"files"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, u, nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Files, nil
+}
+
+func (c *remoteAPI) renameSession(ctx context.Context, id, name string) error {
+	return c.doJSON(ctx, http.MethodPatch, "/v1/sessions/"+url.PathEscape(id), map[string]string{"name": name}, nil)
+}
+
+func (c *remoteAPI) deleteSession(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
+}
 
 type remoteAPI struct {
 	base   string
