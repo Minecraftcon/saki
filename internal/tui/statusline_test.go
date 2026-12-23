@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"saki/internal/agent"
+	"saki/internal/llm"
 	"saki/internal/tui/components"
 )
 
@@ -51,5 +53,43 @@ func TestStatusLineLayout(t *testing.T) {
 	line = visible(statusLine(th, 20, 100, 65000, 100.0/65000))
 	if !strings.Contains(line, "tokens") {
 		t.Errorf("tiny: want usage text, got %q", line)
+	}
+}
+
+func TestLiveTurnTokensAndRemoteContextUsage(t *testing.T) {
+	ap := &app{
+		sessionID:   "s1",
+		remote:      &remoteAPI{},
+		remoteActiveModel: "test-model",
+		remoteSession: &agent.Session{
+			ID: "s1",
+			Messages: []llm.Message{
+				{Role: llm.RoleUser, Content: strings.Repeat("a", 400)}, // ~104 tokens
+			},
+		},
+		remoteUsage: &remoteUsage{Limit: 1000},
+	}
+
+	used0, limit0, ratio0 := ap.contextUsage()
+	if used0 != 104 || limit0 != 1000 || ratio0 <= 0.10 {
+		t.Fatalf("baseline = (%d, %d, %.3f)", used0, limit0, ratio0)
+	}
+
+	// Simulate streaming deltas + tool call/result mid-run before daemon
+	// session refresh lands.
+	ap.handleAgentEvent(agent.Event{Type: "assistant_delta", Content: strings.Repeat("b", 400)})
+	ap.handleAgentEvent(agent.Event{Type: "tool_result", ToolName: "run_command", ToolResult: strings.Repeat("c", 200)})
+
+	used1, limit1, ratio1 := ap.contextUsage()
+	if used1 <= used0 || limit1 != 1000 || ratio1 <= ratio0 {
+		t.Errorf("expected live token increase: before=%d after=%d", used0, used1)
+	}
+
+	// When remoteSession is temporarily nil while fetching, cached usage
+	// must not drop to 0.
+	ap.remoteSession = nil
+	used2, limit2, _ := ap.contextUsage()
+	if used2 != used1 || limit2 != 1000 {
+		t.Errorf("expected preserved usage during fetch: got (%d, %d), want (%d, 1000)", used2, limit2, used1)
 	}
 }

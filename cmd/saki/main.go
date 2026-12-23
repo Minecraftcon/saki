@@ -21,7 +21,6 @@ import (
 	"saki/internal/llm"
 	"saki/internal/netx"
 	"saki/internal/server"
-	"saki/internal/skills"
 	"saki/internal/target"
 	"saki/internal/tui"
 )
@@ -295,23 +294,12 @@ func main() {
 	}
 
 	absTarget, _ := filepath.Abs(cfg.Target)
-	// Effective system prompt: sysprompt.json Base (when set) replaces the
-	// built-in default, Extra is appended, then skill/AGENTS.md context.
-	sysPrompt := cfg.SystemPrompt
-	if sp, err := config.LoadSysPromptConfig(); err == nil {
-		if strings.TrimSpace(sp.Base) != "" {
-			sysPrompt = sp.Base
-		}
-		if strings.TrimSpace(sp.Extra) != "" {
-			sysPrompt += "\n\n" + sp.Extra
-		}
-	}
-	if config.SettingBool(config.LoadSettingsValues(), "agent.load_skills", true) {
-		if ctxExtra := skills.Load(absTarget).FormatPromptContext(); ctxExtra != "" {
-			sysPrompt += ctxExtra
-		}
-	}
+	baseDefaultPrompt := cfg.SystemPrompt
+	sysPrompt := agent.BuildRuntimeSystemPrompt(baseDefaultPrompt, absTarget, cfg.Provider, cfg.Model)
 	ag := agent.New(prov, reg, cfg.Model, sysPrompt, cfg.MaxTurns)
+	ag.SetSystemPromptBuilder(func(_ context.Context, _ *agent.Session, provider, model string) string {
+		return agent.BuildRuntimeSystemPrompt(baseDefaultPrompt, absTarget, provider, model)
+	})
 	if rcfg, rerr := config.LoadReasoningConfig(); rerr == nil {
 		if effort, _, enabled := rcfg.Resolve(cfg.Provider, cfg.Model); enabled && effort != "" {
 			ag.SetReasoningEffort(effort)

@@ -15,6 +15,72 @@ type Skill struct {
 	Scope       string // "workspace" or "global"
 }
 
+// InstructionFile represents a discovered AGENTS.md or CLAUDE.md file.
+type InstructionFile struct {
+	Path    string
+	RelPath string
+	Content string
+}
+
+// DiscoverAncestorInstructions walks from filepath.Dir(filePath) up to
+// targetRoot (inclusive) and returns any non-empty AGENTS.md and CLAUDE.md
+// files ordered from ancestor (closest to root) down to the file's directory.
+func DiscoverAncestorInstructions(targetRoot, filePath string) []InstructionFile {
+	absRoot, err := filepath.Abs(targetRoot)
+	if err != nil {
+		return nil
+	}
+	absFile, err := filepath.Abs(filePath)
+	if err != nil {
+		return nil
+	}
+	dir := filepath.Dir(absFile)
+	if dir != absRoot && !strings.HasPrefix(dir, absRoot+string(filepath.Separator)) {
+		return nil
+	}
+
+	var dirs []string
+	cur := dir
+	for {
+		dirs = append(dirs, cur)
+		if cur == absRoot {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+
+	var out []InstructionFile
+	// Reverse so root-level ancestors come before deeper subdirectories.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		d := dirs[i]
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			p := filepath.Join(d, name)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			content := strings.TrimSpace(string(data))
+			if content == "" {
+				continue
+			}
+			rel, rerr := filepath.Rel(absRoot, p)
+			if rerr != nil {
+				rel = p
+			}
+			out = append(out, InstructionFile{
+				Path:    p,
+				RelPath: rel,
+				Content: content,
+			})
+		}
+	}
+	return out
+}
+
 // Bundle holds all instructions and skills discovered for a target directory.
 type Bundle struct {
 	Instructions []string // contents of AGENTS.md files (global, then workspace)

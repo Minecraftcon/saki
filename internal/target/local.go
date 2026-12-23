@@ -19,6 +19,7 @@ import (
 
 	"saki/internal/config"
 	"saki/internal/llm"
+	"saki/internal/skills"
 )
 
 // defaultTimeoutSeconds is the foreground window for run_command when the
@@ -43,10 +44,81 @@ func defaultTimeoutSeconds() int {
 type ctxKey string
 
 const (
-	scratchDirKey ctxKey = "saki_scratch_dir"
-	cmdOutputKey  ctxKey = "saki_cmd_output"
-	multimodalKey ctxKey = "saki_multimodal"
+	scratchDirKey         ctxKey = "saki_scratch_dir"
+	cmdOutputKey          ctxKey = "saki_cmd_output"
+	multimodalKey         ctxKey = "saki_multimodal"
+	instructionTrackerKey ctxKey = "saki_instruction_tracker"
 )
+
+// InstructionTracker deduplicates dynamically discovered instruction files
+// (AGENTS.md / CLAUDE.md) across tool calls within a single session.
+type InstructionTracker struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+// NewInstructionTracker initializes a tracker pre-seeded with already-loaded paths.
+func NewInstructionTracker(preseen ...string) *InstructionTracker {
+	m := make(map[string]bool, len(preseen))
+	for _, p := range preseen {
+		if p != "" {
+			if abs, err := filepath.Abs(p); err == nil {
+				m[abs] = true
+			} else {
+				m[p] = true
+			}
+		}
+	}
+	return &InstructionTracker{seen: m}
+}
+
+// MarkIfNew records path as seen and returns true if it had not been seen before.
+func (t *InstructionTracker) MarkIfNew(path string) bool {
+	if t == nil || path == "" {
+		return false
+	}
+	key := path
+	if abs, err := filepath.Abs(path); err == nil {
+		key = abs
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seen[key] {
+		return false
+	}
+	t.seen[key] = true
+	return true
+}
+
+// Snapshot returns a copy of all seen instruction paths.
+func (t *InstructionTracker) Snapshot() map[string]bool {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make(map[string]bool, len(t.seen))
+	for k, v := range t.seen {
+		out[k] = v
+	}
+	return out
+}
+
+// WithInstructionTracker attaches an InstructionTracker to ctx.
+func WithInstructionTracker(ctx context.Context, tracker *InstructionTracker) context.Context {
+	if tracker == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, instructionTrackerKey, tracker)
+}
+
+func instructionTrackerFromContext(ctx context.Context) *InstructionTracker {
+	if ctx == nil {
+		return nil
+	}
+	t, _ := ctx.Value(instructionTrackerKey).(*InstructionTracker)
+	return t
+}
 
 // WithMultimodal enables image reading in read_file for vision-capable models.
 func WithMultimodal(ctx context.Context, enabled bool) context.Context {
@@ -359,6 +431,7 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 			info := describeFile(full, probe)
 			return fmt.Sprintf("non-text file (%d bytes): %s", len(data), info), nil
 		}
+		var out string
 		if p.StartLine > 0 || p.EndLine > 0 {
 			lines := strings.Split(string(data), "\n")
 			start := p.StartLine
@@ -370,15 +443,40 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 				end = len(lines)
 			}
 			if start > len(lines) {
-				return "", nil
+				out = ""
+			} else {
+				out = strings.Join(lines[start-1:end], "\n")
 			}
-			return strings.Join(lines[start-1:end], "\n"), nil
+		} else {
+			const maxReadBytes = 64 * 1024
+			if len(data) > maxReadBytes {
+				out = string(data[:maxReadBytes]) + fmt.Sprintf("\n... (truncated, %d total bytes)", len(data))
+			} else {
+				out = string(data)
+			}
 		}
-		const maxReadBytes = 64 * 1024
-		if len(data) > maxReadBytes {
-			return string(data[:maxReadBytes]) + fmt.Sprintf("\n... (truncated, %d total bytes)", len(data)), nil
+		if tracker := instructionTrackerFromContext(ctx); tracker != nil {
+			base := filepath.Base(full)
+			if base == "AGENTS.md" || base == "CLAUDE.md" {
+				tracker.MarkIfNew(full)
+			}
+			if instrs := skills.DiscoverAncestorInstructions(l.root, full); len(instrs) > 0 {
+				var extra strings.Builder
+				for _, ins := range instrs {
+					if tracker.MarkIfNew(ins.Path) {
+						extra.WriteString("\n\n<system type=\"instruction\" path=\"")
+						extra.WriteString(ins.RelPath)
+						extra.WriteString("\">\n")
+						extra.WriteString(ins.Content)
+						extra.WriteString("\n</system>")
+					}
+				}
+				if extra.Len() > 0 {
+					out += extra.String()
+				}
+			}
 		}
-		return string(data), nil
+		return out, nil
 
 	case "write_file":
 		var p struct {

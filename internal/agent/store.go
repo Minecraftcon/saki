@@ -234,3 +234,34 @@ func (s *SessionStore) FindByID(id string) (*Session, error) {
 	}
 	return found, nil
 }
+
+// Rename updates the name of the session matching id and persists it.
+func (s *SessionStore) Rename(id, name string) error {
+	if s == nil {
+		return nil
+	}
+	sess, err := s.FindByID(id)
+	if err != nil {
+		return err
+	}
+	if sess == nil {
+		return fmt.Errorf("session %q not found", id)
+	}
+	sess.Name = name
+	return s.Save(sess)
+}
+
+// Delete removes the saved session directory for the session matching id.
+func (s *SessionStore) Delete(id string) error {
+	if s == nil {
+		return nil
+	}
+	sess, err := s.FindByID(id)
+	if err != nil {
+		return err
+	}
+	if sess == nil || sess.Dir == "" {
+		return nil
+	}
+	return os.RemoveAll(sess.Dir)
+}

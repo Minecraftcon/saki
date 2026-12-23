@@ -271,8 +271,15 @@ func (ap *app) nextPartID(prefix string) string {
 	return fmt.Sprintf("%s%d", prefix, ap.blockSeq)
 }
 
-// appendReasoningBlock adds a finished thought block as a part.
+// appendReasoningBlock adds a finished thought block as a part,
+// skipping empty or consecutive duplicate reasoning blocks.
 func (ap *app) appendReasoningBlock(text string, secs int) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	if n := len(ap.parts); n > 0 && ap.parts[n-1].kind == partReasoning && ap.parts[n-1].text == text {
+		return
+	}
 	key := overrideKeyFor("reasoning", text)
 	ap.appendPart(&part{
 		kind:        partReasoning,

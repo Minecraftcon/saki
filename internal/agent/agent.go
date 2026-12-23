@@ -41,19 +41,24 @@ type Session struct {
 	Messages   []llm.Message `json:"messages"`
 	// Compaction, when set, means ActiveMessages() (not Messages) is what
 	// the model sees; Messages keeps the full un-compacted transcript.
-	Compaction *CompactionState `json:"compaction,omitempty"`
-	mu         sync.Mutex
+	Compaction       *CompactionState `json:"compaction,omitempty"`
+	SeenInstructions map[string]bool  `json:"seen_instructions,omitempty"`
+	mu               sync.Mutex
 }
+
+// SystemPromptBuilder builds fresh per-turn system instructions.
+type SystemPromptBuilder func(ctx context.Context, sess *Session, provider, model string) string
 
 // Agent orchestrates LLM calls and target tool execution.
 type Agent struct {
-	provider        llm.Provider
-	registry        *target.Registry
-	model           string
-	maxTurns        int
-	reasoningEffort string
-	systemPrompt    string
-	store           *SessionStore
+	provider            llm.Provider
+	registry            *target.Registry
+	model               string
+	maxTurns            int
+	reasoningEffort     string
+	systemPrompt        string
+	systemPromptBuilder SystemPromptBuilder
+	store               *SessionStore
 
 	mu       sync.RWMutex
 	sessions map[string]*Session
@@ -76,6 +81,14 @@ func (a *Agent) SetStore(store *SessionStore) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.store = store
+}
+
+// SetSystemPromptBuilder registers a dynamic per-turn system prompt
+// builder used on every LLM request instead of a static startup prompt.
+func (a *Agent) SetSystemPromptBuilder(fn SystemPromptBuilder) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.systemPromptBuilder = fn
 }
 
 // SetProvider hot-swaps the active LLM provider and model.
@@ -226,7 +239,11 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	model := a.model
 	store := a.store
 	reasoningEffort := a.reasoningEffort
+	spBuilder := a.systemPromptBuilder
 	a.mu.RUnlock()
+
+	tracker := target.NewInstructionTracker(preseenInstructionPaths(sess.TargetDir, sess.SeenInstructions)...)
+	ctx = target.WithInstructionTracker(ctx, tracker)
 
 	sess.Provider = prov.Name()
 	sess.Model = model
@@ -273,7 +290,22 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 		}
 	}
 
+	if sess.Name == "" {
+		ensureTitleAsync(prov, model, sess, userInput, store)
+	}
+
 	for turn := 0; a.maxTurns <= 0 || turn < a.maxTurns; turn++ {
+		// Re-assemble system context per turn so edits to AGENTS.md,
+		// sysprompt.json, settings, or model/provider take effect live.
+		if spBuilder != nil {
+			if fresh := spBuilder(ctx, sess, prov.Name(), model); fresh != "" {
+				if len(sess.Messages) > 0 && sess.Messages[0].Role == llm.RoleSystem {
+					sess.Messages[0].Content = fresh
+				} else {
+					sess.Messages = append([]llm.Message{{Role: llm.RoleSystem, Content: fresh}}, sess.Messages...)
+				}
+			}
+		}
 		// Auto-compaction: when the active context crosses the configured
 		// fill ratio (default 85% of the resolved context window), replace
 		// older history with a summary. Full transcript stays on disk;
@@ -287,7 +319,7 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 		req := llm.ChatRequest{
 			Model:           model,
 			Messages:        sess.ActiveMessages(),
-			Tools:           buildTools(mode, allTools, sess.Name == ""),
+			Tools:           buildTools(mode, allTools),
 			ReasoningEffort: reasoningEffort,
 		}
 		backoffs := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
@@ -366,7 +398,7 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 			batch := 0
 			for i := range msg.ToolCalls {
 				n := msg.ToolCalls[i].Name
-				if n != "set_session_name" && n != "finish_response" && n != "enter_edit_mode" {
+				if n != "finish_response" && n != "enter_edit_mode" {
 					batch++
 				}
 			}
@@ -427,16 +459,6 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 				if onEvent != nil {
 					onEvent(Event{Type: "mode", Content: string(mode), ToolResult: sess.Goal})
 				}
-			} else if tc.Name == "set_session_name" {
-				var p struct {
-					SessionName string `json:"session_name"`
-				}
-				if err := json.Unmarshal(tc.Arguments, &p); err == nil && strings.TrimSpace(p.SessionName) != "" {
-					sess.Name = strings.TrimSpace(p.SessionName)
-					result = "session_name set to: " + sess.Name
-				} else {
-					result = "invalid session_name"
-				}
 			} else if mode == ModeInspect && !isReadOnlyTool(tc.Name) {
 				result = fmt.Sprintf("error: %s is locked in inspect mode; call enter_edit_mode(goal) first", tc.Name)
 			} else {
@@ -487,6 +509,7 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 				Name:       tc.Name,
 				Content:    result,
 			})
+			sess.SeenInstructions = tracker.Snapshot()
 			if pendingImg != nil {
 				sess.Messages = append(sess.Messages, llm.Message{
 					Role:    llm.RoleUser,

@@ -19,7 +19,7 @@ func isReadOnlyTool(name string) bool {
 	return name == "read_file" || name == "list_dir" || name == "grep_search" || name == "run_command" || name == "manage_task" || name == "web"
 }
 
-func buildTools(mode Mode, regTools []llm.ToolDef, needsSessionName bool) []llm.ToolDef {
+func buildTools(mode Mode, regTools []llm.ToolDef) []llm.ToolDef {
 	var tools []llm.ToolDef
 	if mode == ModeInspect {
 		for _, t := range regTools {
@@ -53,12 +53,5 @@ func buildTools(mode Mode, regTools []llm.ToolDef, needsSessionName bool) []llm.
 		Description: "Send the final response to the user and stop the agent loop.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`),
 	})
-	if needsSessionName {
-		tools = append(tools, llm.ToolDef{
-			Name:        "set_session_name",
-			Description: "Set a short 2-5 word title for this session based on the user's first message.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"session_name":{"type":"string"}},"required":["session_name"]}`),
-		})
-	}
 	return tools
 }

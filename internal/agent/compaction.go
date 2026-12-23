@@ -45,7 +45,10 @@ func compactionMessage(summary string) llm.Message {
 // Messages when never compacted, otherwise system prompt + compaction
 // summary + the kept tail. Messages themselves are never mutated.
 func (s *Session) ActiveMessages() []llm.Message {
-	if s == nil || s.Compaction == nil || len(s.Messages) == 0 {
+	if s == nil {
+		return nil
+	}
+	if s.Compaction == nil || len(s.Messages) == 0 {
 		return s.Messages
 	}
 	head := 0

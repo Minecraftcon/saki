@@ -152,6 +152,8 @@ func TestLiveReasoningPartLifecycle(t *testing.T) {
 	if ap.liveReasoning != nil {
 		t.Fatal("live reasoning not finalized")
 	}
+	// A repeated final reasoning event must not duplicate the block.
+	ap.handleAgentEvent(agent.Event{Type: "reasoning", Content: "live thought body text"})
 	_, spans = ap.assembleParts(80)
 	if len(spans) != 1 {
 		t.Fatalf("after finalize spans = %v, want exactly 1 reasoning part", spans)

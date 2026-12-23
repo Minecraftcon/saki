@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -188,10 +189,14 @@ type app struct {
 	compactionActive bool
 	// Cached context-usage estimate for the status line (recomputed only
 	// when the session grows / compacts / switches model).
-	usageKey   string
-	usageUsed  int
-	usageLimit int
-	usageRatio float64
+	usageKey      string
+	usageUsed     int
+	usageLimit    int
+	dispUsed      float64
+	usageRatio    float64
+	liveTurnChars int
+	liveTurnMsgs  int
+	liveTurnImgs  int
 	// Draw-skip + stream-render caches (mobile responsiveness): a
 	// draw whose fingerprint matches the previous frame is skipped,
 	// and the glamour render of the streaming buffer is reused while
@@ -457,18 +462,16 @@ func Run(ctx context.Context, opts Options) error {
 			ap.running = false
 			ap.runCancel = nil
 			if ap.remote != nil {
-				// The daemon session changed under the streamed
-				// events; drop the cached copy so the next
-				// recompose() refetches it (gen bump also drops
-				// any in-flight fetch started before this run).
-				ap.remoteSession = nil
-				ap.remoteUsage = nil
+				// Refresh the settled daemon session after every run so
+				// token usage and replay stay current (keep existing
+				// cached usage until the fetch lands so the counter
+				// never drops to 0).
 				ap.sessionFetchGen++
-				if ap.pendingRecompose {
-					// A recompose was requested mid-run; fetch the
-					// settled session now and replay from it.
-					ap.startSessionFetch()
-				}
+				ap.startSessionFetch()
+			} else {
+				ap.liveTurnChars = 0
+				ap.liveTurnMsgs = 0
+				ap.liveTurnImgs = 0
 			}
 			ap.escHint = false
 			ap.streaming = false
@@ -612,6 +615,9 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	case "compaction":
 		ap.compactionActive = false
 		ap.compactionBuf.Reset()
+		ap.liveTurnChars = len([]rune(ev.Content))
+		ap.liveTurnMsgs = 1
+		ap.liveTurnImgs = 0
 		w, _ := ap.sv.Screen.Size()
 		ap.appendTranscript("\n" + ap.compactionBlockString(ev.Content, w, true) + "\n\n")
 	case "compaction_delta":
@@ -623,6 +629,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	case "compact_noop":
 		ap.appendTranscript(fmt.Sprintf("%s%s%s\n\n", dim, ev.Content, reset))
 	case "reasoning_delta":
+		ap.liveTurnChars += len([]rune(ev.Content))
 		if !ap.reasoningShown() {
 			return
 		}
@@ -656,6 +663,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		ap.reasoningActive = false
 		ap.reasoningBuf.Reset()
 	case "assistant_delta":
+		ap.liveTurnChars += len([]rune(ev.Content))
 		ap.streaming = true
 		ap.streamBuf.WriteString(ev.Content)
 	case "mode":
@@ -672,7 +680,10 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 			ap.statusMsg = ""
 		}
 	case "tool_call":
+		ap.liveTurnMsgs++
+		ap.liveTurnChars += len([]rune(ev.ToolName))
 		if ev.ToolCall != nil {
+			ap.liveTurnChars += len([]rune(string(ev.ToolCall.Arguments)))
 			ap.lastArgs = ev.ToolCall.Arguments
 			if ap.pendingArgs == nil {
 				ap.pendingArgs = make(map[string][]byte)
@@ -717,6 +728,8 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 			}
 		}
 	case "tool_result":
+		ap.liveTurnMsgs++
+		ap.liveTurnChars += len([]rune(ev.ToolResult))
 		if ev.ToolName == "run_command" {
 			ap.cmdRunning = false
 			ap.cmdLiveActive = false
@@ -801,12 +814,12 @@ func (ap *app) drawFingerprint(w, h int) string {
 	if ap.termPane != nil {
 		termVer = ap.termPane.Version()
 	}
-	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%t|%s|%t|%t|%#v|%t|%t|%d|%d|%x|%d|%d",
+	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%d|%t|%s|%t|%t|%#v|%t|%t|%d|%d|%x|%d|%d",
 		ap.theme, w, h, fh.Sum64(), string(ap.buf), ap.sessionID,
 		ap.cursor, ap.histIdx, ap.cmdSel, ap.spinFrame, ap.spinTick,
 		ap.running, ap.ctrlCHint, ap.escHint, ap.expanded,
 		ap.sv.ScrollOffset, ap.sv.SelectionKey(), ap.statusMsg,
-		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.pasting, ap.cmdLiveCmd, ap.fetching,
+		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.liveTurnTokens(), ap.pasting, ap.cmdLiveCmd, ap.fetching,
 		ap.remoteTasksFetching, ap.remoteTasks,
 		ap.termOpen, ap.termFocus, termVer, ap.blocksGen,
 		ap.partsHash, ap.partsGen, ap.themeGen)
@@ -1116,6 +1129,19 @@ func (ap *app) draw() {
 	// Counts the compacted (active) transcript, or the main transcript
 	// when never compacted.
 	used, limit, ratio := ap.contextUsage()
+	if limit > 0 {
+		diff := float64(used) - ap.dispUsed
+		if math.Abs(diff) < 1 || (ap.dispUsed == 0 && !ap.running) {
+			ap.dispUsed = float64(used)
+		} else {
+			ap.dispUsed += diff * 0.25
+		}
+		used = int(math.Round(ap.dispUsed))
+		ratio = ap.dispUsed / float64(limit)
+		if ratio > 1 {
+			ratio = 1
+		}
+	}
 	addExtra(statusLineWithModel(ap.theme, cw, ap.activeModelName(), os.Getenv("TERM"), used, limit, ratio))
 
 	ap.sv.RenderSplit(transcript, promptRows, extraRows, curRow, curCol, termCols, sideRows)
@@ -1419,6 +1445,9 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		ap.runCancel = runCancel
 		imgs := ap.pendingImages
 		ap.pendingImages = nil
+		ap.liveTurnChars = len([]rune(val))
+		ap.liveTurnMsgs = 1
+		ap.liveTurnImgs = len(imgs)
 		go func(prompt string, attached []llm.ImagePart) {
 			defer runCancel()
 			var err error
@@ -1949,6 +1978,9 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 			ap.remoteSession = res.session
 			if ap.remoteSession.ID == ap.sessionID {
 				ap.remoteUsage = res.usage
+				ap.liveTurnChars = 0
+				ap.liveTurnMsgs = 0
+				ap.liveTurnImgs = 0
 			}
 		}
 		if ap.pendingRecompose {
@@ -2009,37 +2041,144 @@ func (ap *app) remoteSetModel(model string, count int) {
 	}()
 }
 
-// showSessionsPicker renders the /sessions picker from an already
+// showSessionsPicker renders the /sessions manager from an already
 // fetched session list (direct: local store; remote: daemon).
 func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 	if len(sessions) == 0 {
 		ap.appendTranscript(fmt.Sprintf("%sno saved sessions for this directory%s\n\n", dim, reset))
 		return
 	}
-	labels := make([]string, len(sessions))
-	for i, s := range sessions {
-		name := s.Name
-		if name == "" {
-			name = s.ID
+	defer func() {
+		ap.lastDrawKey = ""
+		ap.sv.Screen.Sync()
+	}()
+
+	now := time.Now()
+	for len(sessions) > 0 {
+		entries := make([]components.SessionEntry, len(sessions))
+		byID := make(map[string]*agent.Session, len(sessions))
+		for i, s := range sessions {
+			dirLabel := shortenHomePath(s.TargetDir)
+			group := sessionDateGroup(s.UpdatedAt, now)
+			if dirLabel != "" {
+				group = dirLabel + " · " + group
+			}
+			entries[i] = components.SessionEntry{
+				ID:        s.ID,
+				Name:      s.Name,
+				UpdatedAt: s.UpdatedAt.Local().Format("2006-01-02 15:04:05"),
+				Group:     group,
+				Active:    s.ID == ap.sessionID,
+			}
+			byID[s.ID] = s
 		}
-		labels[i] = fmt.Sprintf("%-36s  %s", name, s.UpdatedAt.Local().Format("2006-01-02 15:04:05"))
-	}
-	idx := components.TcellPickOne(ap.sv.Screen, "Sessions (current directory)", labels)
-	if idx >= 0 {
-		resumed := sessions[idx]
-		if ap.remote == nil {
-			ap.opts.Agent.LoadSession(resumed)
-		} else {
-			// Seed the recompose() cache with the list payload.
-			ap.remoteSession = resumed
-			ap.remoteUsage = nil
+
+		act := components.TcellManageSessions(ap.sv.Screen, "Sessions (current directory)", entries)
+		switch act.Kind {
+		case "":
+			return
+		case "resume":
+			resumed := byID[act.ID]
+			if resumed == nil {
+				return
+			}
+			if ap.remote == nil {
+				ap.opts.Agent.LoadSession(resumed)
+			} else {
+				// Seed the recompose() cache with the list payload.
+				ap.remoteSession = resumed
+				ap.remoteUsage = nil
+			}
+			ap.sessionID = resumed.ID
+			ap.resetParts()
+			label := resumed.Name
+			if label == "" {
+				label = resumed.ID
+			}
+			ap.appendTranscript(fmt.Sprintf("%sresumed: %s  %s%s\n\n", dim, label, resumed.UpdatedAt.Local().Format("2006-01-02 15:04:05"), reset))
+			ap.replaySession(resumed)
+			return
+		case "rename":
+			target := byID[act.ID]
+			if target == nil {
+				continue
+			}
+			cur := target.Name
+			if cur == "" {
+				cur = target.ID
+			}
+			newName, ok := components.TcellField(ap.sv.Screen, "Rename session", "Name: ", cur)
+			if !ok {
+				continue
+			}
+			newName = strings.TrimSpace(newName)
+			if newName == "" {
+				continue
+			}
+			target.Name = newName
+			if ap.remote == nil && ap.opts.Store != nil {
+				if err := ap.opts.Store.Rename(target.ID, newName); err != nil {
+					ap.appendTranscript(fmt.Sprintf("%srename failed: %v%s\n\n", dim, err, reset))
+				}
+			}
+		case "delete":
+			ids := act.IDs
+			if len(ids) == 0 && act.ID != "" {
+				ids = []string{act.ID}
+			}
+			delSet := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				delSet[id] = true
+				if ap.remote == nil && ap.opts.Store != nil {
+					if err := ap.opts.Store.Delete(id); err != nil {
+						ap.appendTranscript(fmt.Sprintf("%sdelete failed: %v%s\n\n", dim, err, reset))
+					}
+				}
+			}
+			kept := sessions[:0]
+			for _, s := range sessions {
+				if !delSet[s.ID] {
+					kept = append(kept, s)
+				}
+			}
+			sessions = kept
 		}
-		ap.sessionID = resumed.ID
-		ap.resetParts()
-		ap.appendTranscript(fmt.Sprintf("%sresumed: %s%s\n\n", dim, labels[idx], reset))
-		ap.replaySession(resumed)
 	}
-	ap.sv.Screen.Sync()
+	ap.appendTranscript(fmt.Sprintf("%sno saved sessions for this directory%s\n\n", dim, reset))
+}
+
+func shortenHomePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if p == home {
+			return "~"
+		}
+		if strings.HasPrefix(p, home+string(filepath.Separator)) {
+			return "~" + p[len(home):]
+		}
+	}
+	return p
+}
+
+func sessionDateGroup(t, now time.Time) string {
+	lt := t.Local()
+	ln := now.Local()
+	y1, m1, d1 := lt.Date()
+	y2, m2, d2 := ln.Date()
+	if y1 == y2 && m1 == m2 && d1 == d2 {
+		return "Today"
+	}
+	yd := ln.AddDate(0, 0, -1)
+	yy, ym, yday := yd.Date()
+	if y1 == yy && m1 == ym && d1 == yday {
+		return "Yesterday"
+	}
+	if ln.Sub(lt) < 7*24*time.Hour {
+		return "This Week"
+	}
+	return lt.Format("2006-01")
 }
 
 // parseCommaSeparatedModels parses a manual "a, b, c" model entry:
@@ -3284,40 +3423,49 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 	return sb.String()
 }
 
-// contextUsage returns cached (used, limit, ratio) for the status line:
-// used counts the ACTIVE transcript (compacted view when compacted, the
-// main transcript otherwise) via Agent.ContextUsage. Recomputed only when
-// the message count, compaction state, session, or model changes.
+func (ap *app) liveTurnTokens() int {
+	if ap.liveTurnChars == 0 && ap.liveTurnMsgs == 0 && ap.liveTurnImgs == 0 {
+		return 0
+	}
+	return ap.liveTurnChars/4 + ap.liveTurnMsgs*4 + ap.liveTurnImgs*1000
+}
+
+// contextUsage returns (used, limit, ratio) for the status line:
+// used combines the active transcript baseline with live in-flight turn
+// tokens so the counter updates continuously during streaming and tool calls.
 func (ap *app) contextUsage() (int, int, float64) {
-	if ap.remote != nil && ap.remoteSession != nil && ap.remoteSession.ID == ap.sessionID {
-		// Remote mode: estimate over the fetched session (the local
-		// agent's copy is stale/dummy); the limit comes from the
-		// daemon's usage snapshot when we have one.
-		sess := ap.remoteSession
-		var compKey int64
-		if sess.Compaction != nil {
-			compKey = sess.Compaction.CreatedAt.UnixNano()
-		}
-		limit := 0
-		if ap.remoteUsage != nil {
-			limit = ap.remoteUsage.Limit
-		}
-		key := fmt.Sprintf("remote|%s|%d|%d|%d", ap.sessionID, len(sess.Messages), compKey, limit)
-		if key != ap.usageKey {
-			ap.usageKey = key
-			ap.usageUsed = agent.EstimateTokens(sess.ActiveMessages())
-			if limit == 0 {
-				_, ap.usageLimit, _ = ap.opts.Agent.ContextUsage(sess)
-			} else {
-				ap.usageLimit = limit
+	live := ap.liveTurnTokens()
+	if ap.remote != nil {
+		if ap.remoteSession != nil && ap.remoteSession.ID == ap.sessionID {
+			sess := ap.remoteSession
+			var compKey int64
+			if sess.Compaction != nil {
+				compKey = sess.Compaction.CreatedAt.UnixNano()
 			}
-			if ap.usageLimit > 0 {
-				ap.usageRatio = float64(ap.usageUsed) / float64(ap.usageLimit)
-			} else {
-				ap.usageRatio = 0
+			limit := 0
+			if ap.remoteUsage != nil {
+				limit = ap.remoteUsage.Limit
 			}
+			key := fmt.Sprintf("remote|%s|%s|%d|%d|%d", ap.sessionID, ap.activeModelName(), len(sess.Messages), compKey, limit)
+			if key != ap.usageKey {
+				ap.usageKey = key
+				ap.usageUsed = agent.EstimateTokens(sess.ActiveMessages())
+				if limit == 0 {
+					_, ap.usageLimit, _ = ap.opts.Agent.ContextUsage(sess)
+				} else {
+					ap.usageLimit = limit
+				}
+			}
+		} else if ap.usageLimit == 0 {
+			_, ap.usageLimit, _ = ap.opts.Agent.ContextUsage(nil)
 		}
-		return ap.usageUsed, ap.usageLimit, ap.usageRatio
+		used := ap.usageUsed + live
+		ratio := 0.0
+		if ap.usageLimit > 0 {
+			ratio = float64(used) / float64(ap.usageLimit)
+		}
+		ap.usageRatio = ratio
+		return used, ap.usageLimit, ratio
 	}
 	a := ap.opts.Agent
 	sess := a.GetOrCreateSession(ap.sessionID)
@@ -3328,9 +3476,20 @@ func (ap *app) contextUsage() (int, int, float64) {
 	key := fmt.Sprintf("%s|%s|%d|%d", ap.sessionID, a.Model(), len(sess.Messages), compKey)
 	if key != ap.usageKey {
 		ap.usageKey = key
-		ap.usageUsed, ap.usageLimit, ap.usageRatio = a.ContextUsage(sess)
+		ap.usageUsed, ap.usageLimit, _ = a.ContextUsage(sess)
 	}
-	return ap.usageUsed, ap.usageLimit, ap.usageRatio
+	// In local mode, sess.Messages only grows as messages are appended;
+	// during an active run, include in-flight streamed tokens on top.
+	used := ap.usageUsed
+	if ap.running {
+		used += live
+	}
+	ratio := 0.0
+	if ap.usageLimit > 0 {
+		ratio = float64(used) / float64(ap.usageLimit)
+	}
+	ap.usageRatio = ratio
+	return used, ap.usageLimit, ratio
 }
 
 // formatTokenCount renders a token count compactly: 950, 54.3k, 1.2M.
