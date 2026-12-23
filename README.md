@@ -59,21 +59,42 @@ API keys are read from `SAKI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 - `/targets`, `/tools`, `/help`, `/exit`
 - **Shortcuts**: `Alt+Enter` / `Ctrl+J` (newline), `Ctrl+E` (external editor), `Esc` 2x (cancel running prompt), `Ctrl+C` 2x (exit), mouse drag (select & copy).
 
-## HTTP API
+## HTTP API (`saki serve`)
 
-- `GET /health` — Health check
-- `GET /v1/targets` — Attached targets
-- `GET /v1/sessions` — Active and persisted sessions
-- `GET /v1/providers` — Configured providers
-- `GET /v1/models` & `POST /v1/models` — List or switch active model
-- `GET /v1/settings` & `POST /v1/settings` — Read or update module settings
-- `GET /v1/web` & `POST /v1/web` — Web search/fetch providers (`web.json`)
-- `GET /v1/reasoning` & `POST /v1/reasoning` — Per-provider/model reasoning effort rules
-- `GET /v1/capabilities` & `POST /v1/capabilities` — Per-model multimodal flags
-- `GET /v1/tools` & `POST /v1/tools` — List tools with enabled state; toggle via `tools.json` `disabled` map (enforced by the agent loop)
-- `GET /v1/sysprompt` & `POST /v1/sysprompt` — Structured `base`+`extra` system prompt (`sysprompt.json`)
-- `DELETE /v1/providers/{name}` — Remove a custom provider
-- `POST /v1/chat` — Run a turn (`{"session_id","message","stream":true}` for SSE)
+Start the headless HTTP/SSE daemon with `saki serve --port 17890 --target .` (or `--daemon` to detach). Any custom UI (web, desktop, or `saki --server http://127.0.0.1:17890`) can drive the agent over JSON + Server-Sent Events:
+
+### Chat & Streaming
+- `POST /v1/chat` — Run an agent turn. Send `{"session_id":"...","message":"...","stream":true,"images":[...]}` for SSE streaming (`delta`, `thinking`, `tool_call`, `tool_result`, `done`, `error`), or `"stream":false` for a single JSON response.
+- `POST /v1/compact` — Compact the active session's context (`{"session_id":"..."}`).
+
+### Sessions
+- `GET /v1/sessions` — List active and persisted sessions for the target directory (with context usage).
+- `GET /v1/sessions/{id}` — Fetch full session history and usage.
+- `PATCH /v1/sessions/{id}` — Rename a session (`{"name":"..."}`).
+- `DELETE /v1/sessions/{id}` — Delete a persisted session from disk.
+
+### Workspace, Skills & Tools
+- `GET /v1/files?q=&limit=200` — List workspace files and folders (git/build-aware, skipping `.git`, `node_modules`, `dist`, `build`, `target`, etc.) for `@` mention autocomplete.
+- `GET /v1/skills` — List loaded skills for the target root.
+- `GET /v1/targets` — List attached targets.
+- `GET /v1/tools` & `POST /v1/tools` — List tools with enabled state; toggle via `tools.json` `disabled` map (enforced by the agent loop).
+
+### Background Tasks
+- `GET /v1/tasks` & `GET /v1/tasks/{id}` — List or inspect running/completed background shell tasks.
+- `POST /v1/tasks/{id}/input` — Send stdin to a running task.
+- `POST /v1/tasks/{id}/kill` — Terminate a running task.
+
+### Providers, Models & Configuration
+- `GET /v1/providers`, `POST /v1/providers`, `POST /v1/providers/switch`, `DELETE /v1/providers/{name}` — List, add/update, switch, or remove custom providers.
+- `GET /v1/models` & `POST /v1/models` — List or switch the active model.
+- `POST /v1/models/fetch` — Fetch available models from a provider's `/models` endpoint.
+- `GET /v1/models/registry` & `POST /v1/models/registry` — Read or update per-model metadata (context window, capabilities).
+- `GET /v1/settings` & `POST /v1/settings` — Read or update module settings (`settings.json`).
+- `GET /v1/web` & `POST /v1/web` — Web search/fetch providers (`web.json`).
+- `GET /v1/reasoning` & `POST /v1/reasoning` — Per-provider/model reasoning effort rules.
+- `GET /v1/capabilities` & `POST /v1/capabilities` — Per-model multimodal flags.
+- `GET /v1/sysprompt` & `POST /v1/sysprompt` — Structured `base`+`extra` system prompt (`sysprompt.json`).
+- `GET /health` — Health check.
 
 ## Configuration & Storage
 
