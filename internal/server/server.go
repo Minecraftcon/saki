@@ -29,6 +29,9 @@ func New(a *agent.Agent) *Server {
 }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /{$}", s.handleWebUI)
+	s.mux.HandleFunc("GET /webui", s.handleWebUI)
+	s.mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/targets", s.handleTargets)
 	s.mux.HandleFunc("GET /v1/tasks", s.handleListTasks)

@@ -122,13 +122,23 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		return ""
 	}
 	if verbose {
-		preview := strings.ReplaceAll(result, "\n", " ")
-		if len(preview) > 120 {
-			preview = preview[:120] + "..."
+		limit := 120
+		if width-5 < limit {
+			limit = width - 5
 		}
+		preview := clampRunes(strings.ReplaceAll(result, "\n", " "), limit)
 		return fmt.Sprintf("%s  <- %s%s\n", t.Dim, preview, Reset)
 	}
 	target := extractTarget(name, args)
+	// One-line previews must fit the actual terminal width; the fixed
+	// 72-rune extractTarget cap alone overflows narrow screens (e.g.
+	// Termux) and hard-wraps mid-token. Budget leaves room for the
+	// longest verb prefixes ("  · Requesting ", "  × Search failed ").
+	if w := width - 16; w > 0 {
+		target = clampRunes(target, w)
+	} else {
+		target = ""
+	}
 	switch name {
 	case "read_file":
 		if strings.HasPrefix(result, "non-text file") {
@@ -253,12 +263,31 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		if innerW < 24 {
 			innerW = 24
 		}
-		headerTarget := clampRunes(target, innerW-7)
+		// Expanded view shows the FULL command (wrapped below), not the
+		// 72-rune collapsed preview from extractTarget.
+		fullCmd := ""
+		var cmdArgs struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(args, &cmdArgs) == nil {
+			fullCmd = strings.ReplaceAll(cmdArgs.Command, "\033", "")
+		}
 		var sb strings.Builder
 		if failed {
-			sb.WriteString(fmt.Sprintf("  %s┌─%s %sFailed%s %s%s%s\n", t.Dim, Reset, t.Error, Reset, t.Dim, headerTarget, Reset))
+			if fullCmd != "" {
+				sb.WriteString(fmt.Sprintf("  %s┌─%s %sFailed%s\n", t.Dim, Reset, t.Error, Reset))
+			} else {
+				headerTarget := clampRunes(target, innerW-7)
+				sb.WriteString(fmt.Sprintf("  %s┌─%s %sFailed%s %s%s%s\n", t.Dim, Reset, t.Error, Reset, t.Dim, headerTarget, Reset))
+			}
+		} else if fullCmd != "" {
+			sb.WriteString(fmt.Sprintf("  %s┌─%s Ran\n", t.Dim, Reset))
 		} else {
+			headerTarget := clampRunes(target, innerW-7)
 			sb.WriteString(fmt.Sprintf("  %s┌─%s Ran %s%s%s\n", t.Dim, Reset, t.Accent, headerTarget, Reset))
+		}
+		if fullCmd != "" {
+			writeWrappedCommand(&sb, fullCmd, innerW, t)
 		}
 		body := strings.TrimRight(result, "\n")
 		if body == "" {
@@ -295,6 +324,11 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		return fmt.Sprintf("  %s·%s Requested %s%s%s%s%s\n", t.Dim, Reset, t.Dim, target, Reset, t.Dim, status+Reset)
 	case "web":
 		_, past, wTarget := webActionLabel(args)
+		if w := width - 16; w > 0 {
+			wTarget = clampRunes(wTarget, w)
+		} else {
+			wTarget = ""
+		}
 		if strings.HasPrefix(result, "error: ") {
 			return fmt.Sprintf("  %s× %s failed%s %s%s%s\n", t.Error, past, Reset, t.Dim, wTarget, Reset)
 		}
@@ -310,6 +344,39 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 			return fmt.Sprintf("  %s·%s %s %s%s%s\n", t.Dim, Reset, name, t.Dim, target, Reset)
 		}
 		return fmt.Sprintf("  %s·%s %s\n", t.Dim, Reset, name)
+	}
+}
+
+// writeWrappedCommand renders a full command inside an expanded
+// run_command box: original newlines preserved, long lines wrapped
+// (never elided) at the box width, first line prefixed with "$".
+func writeWrappedCommand(sb *strings.Builder, cmd string, innerW int, t Theme) {
+	budget := innerW - 2
+	if budget < 8 {
+		budget = 8
+	}
+	first := true
+	for _, line := range strings.Split(cmd, "\n") {
+		line = strings.ReplaceAll(strings.ReplaceAll(line, "\r", ""), "\t", "    ")
+		rs := []rune(line)
+		if len(rs) == 0 {
+			sb.WriteString(fmt.Sprintf("  %s│%s\n", t.Dim, Reset))
+			continue
+		}
+		for len(rs) > 0 {
+			n := budget
+			if len(rs) < n {
+				n = len(rs)
+			}
+			chunk := string(rs[:n])
+			rs = rs[n:]
+			if first {
+				sb.WriteString(fmt.Sprintf("  %s│%s %s$%s %s\n", t.Dim, Reset, t.Dim, Reset, chunk))
+				first = false
+			} else {
+				sb.WriteString(fmt.Sprintf("  %s│%s   %s\n", t.Dim, Reset, chunk))
+			}
+		}
 	}
 }
 
