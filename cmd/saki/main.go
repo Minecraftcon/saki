@@ -33,7 +33,12 @@ const version = "0.1.0"
 // which case the TUI falls back to direct in-process mode.
 func ensureDaemon(cfg config.Config, targetDir, provider, model, baseURL, httpURL, mcpCmd string) string {
 	if st, err := server.LoadDaemonState(); err == nil && server.DaemonHealthy(st) {
-		return st.URL
+		if st.TargetDir == "" || st.TargetDir == targetDir {
+			return st.URL
+		}
+		// Another directory's daemon is already running on the default port;
+		// run this TUI independently in targetDir instead of locking onto it.
+		return ""
 	}
 	args := []string{
 		"--target", targetDir,

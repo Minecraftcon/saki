@@ -281,6 +281,9 @@ func loadRootCAs() *x509.CertPool {
 func Transport() http.RoundTripper {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSHandshakeTimeout = tlsTimeout
+	tr.ResponseHeaderTimeout = 60 * time.Second
+	tr.IdleConnTimeout = 60 * time.Second
+	tr.ExpectContinueTimeout = 5 * time.Second
 	tr.TLSClientConfig = &tls.Config{RootCAs: rootCAPool()}
 
 	var localIP net.IP

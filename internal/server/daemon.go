@@ -13,8 +13,9 @@ import (
 
 // DaemonState tracks a background saki serve process.
 type DaemonState struct {
-	PID int    `json:"pid"`
-	URL string `json:"url"`
+	PID       int    `json:"pid"`
+	URL       string `json:"url"`
+	TargetDir string `json:"target_dir,omitempty"`
 }
 
 func daemonStatePath() (string, error) {
@@ -64,9 +65,17 @@ func StartDaemon(host string, port int, args []string) (DaemonState, error) {
 	if host == "0.0.0.0" || host == "::" {
 		urlHost = "127.0.0.1"
 	}
+	targetDir := ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--target" {
+			targetDir = args[i+1]
+			break
+		}
+	}
 	st := DaemonState{
-		PID: cmd.Process.Pid,
-		URL: fmt.Sprintf("http://%s:%d", urlHost, port),
+		PID:       cmd.Process.Pid,
+		URL:       fmt.Sprintf("http://%s:%d", urlHost, port),
+		TargetDir: targetDir,
 	}
 	b, _ := json.MarshalIndent(st, "", "  ")
 	if err := os.WriteFile(statePath, append(b, '\n'), 0o644); err != nil {

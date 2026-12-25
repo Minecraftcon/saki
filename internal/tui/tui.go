@@ -195,6 +195,8 @@ type app struct {
 	usageUsed     int
 	usageLimit    int
 	dispUsed      float64
+	lastStreamDraw time.Time
+	streamDirty    bool
 	usageRatio    float64
 	liveTurnChars int
 	liveTurnMsgs  int
@@ -413,9 +415,12 @@ func Run(ctx context.Context, opts Options) error {
 
 		case <-ticker.C:
 			redraw := false
-			if ap.running || ap.fetching {
-				ap.spinFrame++
-				ap.spinTick++
+			if ap.running || ap.fetching || ap.streamDirty {
+				if ap.running || ap.fetching {
+					ap.spinFrame++
+					ap.spinTick++
+				}
+				ap.streamDirty = false
 				redraw = true
 			}
 			if sv.TickAutoScroll() {
@@ -427,7 +432,26 @@ func Run(ctx context.Context, opts Options) error {
 
 		case msg := <-agentEvents:
 			ap.handleAgentEvent(msg.ev)
-			ap.draw()
+			nonDelta := msg.ev.Type != "delta" && msg.ev.Type != "thinking" && msg.ev.Type != "cmd_output"
+		drain:
+			for i := 0; i < 64; i++ {
+				select {
+				case next := <-agentEvents:
+					ap.handleAgentEvent(next.ev)
+					if next.ev.Type != "delta" && next.ev.Type != "thinking" && next.ev.Type != "cmd_output" {
+						nonDelta = true
+					}
+				default:
+					break drain
+				}
+			}
+			if nonDelta || time.Since(ap.lastStreamDraw) >= 40*time.Millisecond {
+				ap.lastStreamDraw = time.Now()
+				ap.streamDirty = false
+				ap.draw()
+			} else {
+				ap.streamDirty = true
+			}
 
 		case res := <-ap.asyncCh:
 			ap.handleAsyncResult(res)
