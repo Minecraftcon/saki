@@ -590,18 +590,19 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 
 	case "manage_task":
 		var p struct {
-			Action    string   `json:"action"`
-			TaskID    string   `json:"task_id"`
-			TailLines int      `json:"tail_lines"`
-			Text      string   `json:"text"`
-			Keys      []string `json:"keys"`
+			Action     string   `json:"action"`
+			TaskID     string   `json:"task_id"`
+			TailLines  int      `json:"tail_lines"`
+			IncludeOld bool     `json:"include_old"`
+			Text       string   `json:"text"`
+			Keys       []string `json:"keys"`
 		}
 		if err := json.Unmarshal(args, &p); err != nil {
 			return "", err
 		}
 		switch p.Action {
 		case "list":
-			return formatJSON(l.tasks.List()), nil
+			return formatJSON(l.tasks.ListSummary(p.IncludeOld)), nil
 		case "status":
 			info, err := l.tasks.Status(p.TaskID, p.TailLines)
 			if err != nil {

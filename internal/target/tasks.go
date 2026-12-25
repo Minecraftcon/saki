@@ -47,14 +47,34 @@ var KeycodeMap = map[string]string{
 
 // TaskInfo is the JSON-serializable snapshot of a background PTY task.
 type TaskInfo struct {
-	TaskID     string `json:"task_id"`
-	Command    string `json:"command"`
-	Status     string `json:"status"` // "running", "completed", "failed", "killed"
-	ExitCode   int    `json:"exit_code,omitempty"`
-	ElapsedMs  int64  `json:"elapsed_ms"`
-	LogFile    string `json:"log_file"`
-	OutputTail string `json:"output_tail,omitempty"`
-	Hint       string `json:"hint,omitempty"`
+	TaskID        string  `json:"task_id"`
+	Command       string  `json:"command"`
+	Status        string  `json:"status"` // "running", "completed", "failed", "killed"
+	ExitCode      int     `json:"exit_code,omitempty"`
+	ElapsedMs     int64   `json:"elapsed_ms"`
+	RunningForSec float64 `json:"running_for_sec"`
+	LastOutputSec float64 `json:"last_output_sec"`
+	StartedOn     string  `json:"started_on"`
+	LastLine      string  `json:"last_line,omitempty"`
+	LogFile       string  `json:"log_file"`
+	OutputPath    string  `json:"output_path"`
+	OutputTail    string  `json:"output_tail,omitempty"`
+	Hint          string  `json:"hint,omitempty"`
+}
+
+// TaskListStats summarizes task counts in TaskListResponse.
+type TaskListStats struct {
+	Total     int `json:"total"`
+	Running   int `json:"running"`
+	Ended     int `json:"ended"`
+	OldHidden int `json:"old_hidden,omitempty"`
+}
+
+// TaskListResponse is the structured response for manage_task(action="list").
+type TaskListResponse struct {
+	Stats TaskListStats `json:"stats"`
+	Tasks []TaskInfo    `json:"tasks"`
+	Hint  string        `json:"hint,omitempty"`
 }
 
 // NotificationXML formats a task completion notification in the <system type="notification"> tag format.
@@ -76,11 +96,12 @@ type bgTask struct {
 	logPath   string
 	startedAt time.Time
 
-	mu       sync.Mutex
-	buf      bytes.Buffer
-	status   string
-	exitCode int
-	endedAt  time.Time
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	status       string
+	exitCode     int
+	endedAt      time.Time
+	lastOutputAt time.Time
 }
 
 // TaskManager tracks background PTY tasks for a LocalTarget.
@@ -123,15 +144,17 @@ func (m *TaskManager) Promote(cmd *exec.Cmd, ptmx *os.File, command, logDir stri
 		_, _ = lf.Write(initialOut)
 	}
 
+	now := time.Now()
 	t := &bgTask{
-		id:        id,
-		command:   command,
-		cmd:       cmd,
-		ptmx:      ptmx,
-		logFile:   lf,
-		logPath:   logPath,
-		startedAt: time.Now().Add(-5 * time.Second),
-		status:    "running",
+		id:           id,
+		command:      command,
+		cmd:          cmd,
+		ptmx:         ptmx,
+		logFile:      lf,
+		logPath:      logPath,
+		startedAt:    now.Add(-5 * time.Second),
+		lastOutputAt: now,
+		status:       "running",
 	}
 	t.buf.Write(initialOut)
 
@@ -148,6 +171,7 @@ func (m *TaskManager) Promote(cmd *exec.Cmd, ptmx *os.File, command, logDir stri
 				chunk := buf[:n]
 				t.mu.Lock()
 				t.buf.Write(chunk)
+				t.lastOutputAt = time.Now()
 				if t.logFile != nil {
 					_, _ = t.logFile.Write(chunk)
 				}
@@ -227,6 +251,60 @@ func (m *TaskManager) List() []TaskInfo {
 	return out
 }
 
+// ListSummary returns a structured TaskListResponse with stats, hiding ended
+// tasks older than 1 hour unless includeOld is true.
+func (m *TaskManager) ListSummary(includeOld bool) TaskListResponse {
+	m.mu.Lock()
+	list := make([]*bgTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		list = append(list, t)
+	}
+	m.mu.Unlock()
+
+	now := time.Now()
+	var stats TaskListStats
+	var out []TaskInfo
+	for _, t := range list {
+		t.mu.Lock()
+		stats.Total++
+		isRunning := t.status == "running"
+		if isRunning {
+			stats.Running++
+		} else {
+			stats.Ended++
+		}
+		isOld := !isRunning && !t.endedAt.IsZero() && now.Sub(t.endedAt) > time.Hour
+		if isOld && !includeOld {
+			stats.OldHidden++
+			t.mu.Unlock()
+			continue
+		}
+		info := m.snapshotLocked(t, 0)
+		t.mu.Unlock()
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TaskID < out[j].TaskID })
+	res := TaskListResponse{
+		Stats: stats,
+		Tasks: out,
+	}
+	if stats.OldHidden > 0 {
+		res.Hint = fmt.Sprintf("(%d more old tasks — pass include_old: true to list them)", stats.OldHidden)
+	}
+	return res
+}
+
+func (m *TaskManager) lookup(taskID string) (*bgTask, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t, ok := m.tasks[taskID]; ok {
+		return t, true
+	}
+	norm := "t-" + strings.TrimPrefix(strings.TrimSpace(taskID), "t-")
+	t, ok := m.tasks[norm]
+	return t, ok
+}
+
 // Status returns a snapshot of a single task with tailLines of output.
 func (m *TaskManager) Status(taskID string, tailLines int) (TaskInfo, error) {
 	if tailLines <= 0 {
@@ -235,9 +313,7 @@ func (m *TaskManager) Status(taskID string, tailLines int) (TaskInfo, error) {
 	if tailLines > 200 {
 		tailLines = 200
 	}
-	m.mu.Lock()
-	t, ok := m.tasks[taskID]
-	m.mu.Unlock()
+	t, ok := m.lookup(taskID)
 	if !ok {
 		return TaskInfo{}, fmt.Errorf("unknown task_id: %s", taskID)
 	}
@@ -294,6 +370,7 @@ func (m *TaskManager) Kill(taskID string) (TaskInfo, error) {
 	t.mu.Lock()
 	if t.status == "running" {
 		t.status = "killed"
+		t.endedAt = time.Now()
 		if t.cmd.Process != nil {
 			_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
 		}
@@ -305,28 +382,52 @@ func (m *TaskManager) Kill(taskID string) (TaskInfo, error) {
 }
 
 func (m *TaskManager) snapshotLocked(t *bgTask, tailLines int) TaskInfo {
+	now := time.Now()
 	end := t.endedAt
 	if end.IsZero() {
-		end = time.Now()
+		end = now
 	}
 	raw := strings.ReplaceAll(t.buf.String(), "\r\n", "\n")
 	raw = strings.TrimRight(raw, "\n")
 	tail := ""
+	lastLine := ""
 	if raw != "" {
 		lines := strings.Split(raw, "\n")
-		if len(lines) > tailLines {
-			lines = lines[len(lines)-tailLines:]
+		if t.status == "running" {
+			for i := len(lines) - 1; i >= 0; i-- {
+				if l := strings.TrimSpace(lines[i]); l != "" {
+					if len(l) > 2048 {
+						l = l[len(l)-2048:]
+					}
+					lastLine = l
+					break
+				}
+			}
 		}
-		tail = strings.Join(lines, "\n")
+		if tailLines > 0 {
+			if len(lines) > tailLines {
+				lines = lines[len(lines)-tailLines:]
+			}
+			tail = strings.Join(lines, "\n")
+		}
+	}
+	lastOut := t.lastOutputAt
+	if lastOut.IsZero() {
+		lastOut = t.startedAt
 	}
 	return TaskInfo{
-		TaskID:     t.id,
-		Command:    t.command,
-		Status:     t.status,
-		ExitCode:   t.exitCode,
-		ElapsedMs:  end.Sub(t.startedAt).Milliseconds(),
-		LogFile:    t.logPath,
-		OutputTail: tail,
+		TaskID:        t.id,
+		Command:       t.command,
+		Status:        t.status,
+		ExitCode:      t.exitCode,
+		ElapsedMs:     end.Sub(t.startedAt).Milliseconds(),
+		RunningForSec: float64(end.Sub(t.startedAt).Milliseconds()) / 1000.0,
+		LastOutputSec: float64(now.Sub(lastOut).Milliseconds()) / 1000.0,
+		StartedOn:     t.startedAt.Local().Format(time.RFC3339),
+		LastLine:      lastLine,
+		LogFile:       t.logPath,
+		OutputPath:    t.logPath,
+		OutputTail:    tail,
 	}
 }
 

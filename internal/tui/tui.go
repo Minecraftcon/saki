@@ -403,6 +403,15 @@ func Run(ctx context.Context, opts Options) error {
 
 	agentEvents := make(chan agentEvMsg, 64)
 	agentDone := make(chan error, 1)
+	wakeCh := make(chan struct{}, 4)
+	if ap.remote == nil && ap.opts.Agent != nil {
+		ap.opts.Agent.Notifications().SetOnWake(func() {
+			select {
+			case wakeCh <- struct{}{}:
+			default:
+			}
+		})
+	}
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -451,6 +460,27 @@ func Run(ctx context.Context, opts Options) error {
 				ap.draw()
 			} else {
 				ap.streamDirty = true
+			}
+
+		case <-wakeCh:
+			if !ap.running && ap.remote == nil && ap.opts.Agent != nil {
+				if note := ap.opts.Agent.Notifications().DrainPrompt(); note != "" {
+					ap.running = true
+					ap.runErrShown = false
+					ap.toolCount = 0
+					ap.statusMsg = ""
+					ap.toolStart = time.Time{}
+					runCtx, runCancel := context.WithCancel(ap.ctx)
+					ap.runCancel = runCancel
+					go func(prompt string) {
+						defer runCancel()
+						_, err := ap.opts.Agent.RunWithImages(runCtx, ap.sessionID, prompt, nil, func(ev agent.Event) {
+							agentEvents <- agentEvMsg{ev: ev}
+						})
+						agentDone <- err
+					}(note)
+					ap.draw()
+				}
 			}
 
 		case res := <-ap.asyncCh:

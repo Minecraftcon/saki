@@ -59,9 +59,21 @@ type Agent struct {
 	systemPrompt        string
 	systemPromptBuilder SystemPromptBuilder
 	store               *SessionStore
+	notifications       *NotificationQueue
+	activeRuns          atomic.Int32
 
 	mu       sync.RWMutex
 	sessions map[string]*Session
+}
+
+// Notifications returns the agent's unified NotificationQueue.
+func (a *Agent) Notifications() *NotificationQueue {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.notifications == nil {
+		a.notifications = NewNotificationQueue()
+	}
+	return a.notifications
 }
 
 // New creates a new Agent instance. maxTurns <= 0 means infinite turns.
@@ -260,24 +272,17 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 		_ = store.Save(sess)
 	}
 
-	// Hook background task completions to inject a <system type="notification">
-	// message into the session and emit a task_done event for TUI/SSE listeners.
+	a.activeRuns.Add(1)
+	defer a.activeRuns.Add(-1)
+	nq := a.Notifications()
+
+	// Hook background task completions into the unified NotificationQueue
+	// and emit a task_done event for TUI/SSE listeners.
 	for _, tgt := range a.registry.Targets() {
 		if lt, ok := tgt.(*target.LocalTarget); ok && lt.Tasks() != nil {
 			lt.Tasks().SetOnDone(func(info target.TaskInfo) {
 				xml := info.NotificationXML()
-				go func() {
-					sess.mu.Lock()
-					sess.Messages = append(sess.Messages, llm.Message{
-						Role:    llm.RoleUser,
-						Content: xml,
-					})
-					sess.UpdatedAt = time.Now()
-					if store != nil {
-						_ = store.Save(sess)
-					}
-					sess.mu.Unlock()
-				}()
+				nq.Push(xml, a.activeRuns.Load() == 0)
 				if onEvent != nil {
 					onEvent(Event{
 						Type:       "task_done",
@@ -295,6 +300,16 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	}
 
 	for turn := 0; a.maxTurns <= 0 || turn < a.maxTurns; turn++ {
+		if notePrompt := nq.DrainPrompt(); notePrompt != "" {
+			sess.mu.Lock()
+			sess.Messages = append(sess.Messages, llm.Message{
+				Role:    llm.RoleUser,
+				Content: notePrompt,
+			})
+			sess.UpdatedAt = time.Now()
+			_ = store.Save(sess)
+			sess.mu.Unlock()
+		}
 		// Re-assemble system context per turn so edits to AGENTS.md,
 		// sysprompt.json, settings, or model/provider take effect live.
 		if spBuilder != nil {
