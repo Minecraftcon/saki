@@ -281,6 +281,8 @@ type app struct {
 	pasteEnd       int
 	activeQuick    components.QuickMenu
 	termPane       *components.TermPane
+	termList       []*termItem
+	nextTermID     int
 	termOpen       bool
 	termFocus      bool
 	promptRegion   touchRegion
@@ -304,6 +306,35 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
+	var exitApp *app
+	defer func() {
+		if exitApp == nil {
+			return
+		}
+		w := exitApp.lastW
+		if w <= 0 {
+			w = 80
+		}
+		sessName := ""
+		if exitApp.remoteSession != nil && exitApp.remoteSession.ID == exitApp.sessionID {
+			sessName = exitApp.remoteSession.Name
+		} else if exitApp.opts.Agent != nil {
+			if s := exitApp.opts.Agent.GetOrCreateSession(exitApp.sessionID); s != nil {
+				sessName = s.Name
+			}
+		}
+		if sessName == "" {
+			sessName = "(untitled)"
+		}
+		info := []string{
+			"",
+			fmt.Sprintf("%sSession:%s %s", exitApp.theme.Bold, reset, sessName),
+			fmt.Sprintf("%sModel:%s   %s%s%s", exitApp.theme.Dim, reset, exitApp.theme.Dim, exitApp.activeModelName(), reset),
+			fmt.Sprintf("%sID:%s      %s%s%s", exitApp.theme.Dim, reset, exitApp.theme.Dim, exitApp.sessionID, reset),
+			fmt.Sprintf("%sResume:%s  %ssaki --resume %s%s", exitApp.theme.Dim, reset, exitApp.theme.Dim, exitApp.sessionID, reset),
+		}
+		fmt.Print("\n" + components.RenderBanner(exitApp.theme, w, info) + "\n")
+	}()
 	defer sv.Close()
 
 	ui := components.NewManager()
@@ -341,6 +372,7 @@ func Run(ctx context.Context, opts Options) error {
 		outsideAsks:     make(chan outsideAskRequest, 4),
 		asyncCh:         make(chan asyncResult, 4),
 	}
+	exitApp = ap
 	// Human-in-the-loop: outside-workspace writes block on the
 	// OutsideWriteQuickMenu shown by the UI loop (see requestOutsideApproval).
 	for _, t := range opts.Agent.Registry().Targets() {
@@ -350,6 +382,11 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 	defer func() {
+		for _, it := range ap.termList {
+			if it.pane != nil {
+				it.pane.Close()
+			}
+		}
 		if ap.termPane != nil {
 			ap.termPane.Close()
 		}
@@ -1646,30 +1683,11 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		ap.recompose()
 		ap.sv.Screen.Sync()
 	case "/terminal":
-		if ap.termOpen {
-			ap.termOpen = false
-			ap.termFocus = false
-			if ap.termPane != nil {
-				ap.termPane.Close()
-				ap.termPane = nil
-			}
+		if len(ap.termList) == 0 {
+			ap.spawnTerminal()
 			return false
 		}
-		w, h := ap.sv.Screen.Size()
-		termW := termSideWidth(w, h)
-		if termW < 10 {
-			termW = 10
-		}
-		tp := components.NewTermPane(func() {
-			ap.sv.Screen.PostEvent(tcell.NewEventInterrupt(nil))
-		})
-		if err := tp.Start(termW-1, h-2); err != nil {
-			ap.appendTranscript(fmt.Sprintf("%sfailed to start terminal: %v%s\n\n", ap.theme.Error, err, reset))
-			return false
-		}
-		ap.termPane = tp
-		ap.termOpen = true
-		ap.termFocus = true
+		ap.openTerminalQuickMenu()
 		return false
 	case "/models":
 		ap.pickModel()
@@ -2255,6 +2273,93 @@ func (ap *app) showSessionsPicker(sessions []*agent.Session) {
 		}
 	}
 	ap.appendTranscript(fmt.Sprintf("%sno saved sessions for this directory%s\n\n", dim, reset))
+}
+
+type termItem struct {
+	id   int
+	name string
+	pane *components.TermPane
+}
+
+func (ap *app) spawnTerminal() {
+	w, h := ap.sv.Screen.Size()
+	termW := termSideWidth(w, h)
+	if termW < 10 {
+		termW = 10
+	}
+	tp := components.NewTermPane(func() {
+		ap.sv.Screen.PostEvent(tcell.NewEventInterrupt(nil))
+	})
+	if ap.remote != nil {
+		tp.Remote = ap.remote.ptyBackend()
+	}
+	if err := tp.Start(termW-1, h-2); err != nil {
+		ap.appendTranscript(fmt.Sprintf("%sfailed to start terminal: %v%s\n\n", ap.theme.Error, err, reset))
+		return
+	}
+	ap.nextTermID++
+	ap.termList = append(ap.termList, &termItem{
+		id:   ap.nextTermID,
+		name: fmt.Sprintf("Terminal %d", ap.nextTermID),
+		pane: tp,
+	})
+	ap.termPane = tp
+	ap.termOpen = true
+	ap.termFocus = true
+}
+
+func (ap *app) openTerminalQuickMenu() {
+	buildEntries := func() []components.TermMenuEntry {
+		out := make([]components.TermMenuEntry, len(ap.termList))
+		for i, it := range ap.termList {
+			out[i] = components.TermMenuEntry{
+				Name:    it.name,
+				Running: it.pane != nil && it.pane.Running(),
+				Active:  it.pane == ap.termPane,
+			}
+		}
+		return out
+	}
+	var m *components.TerminalQuickMenu
+	m = &components.TerminalQuickMenu{
+		Pos:      components.QuickMenuBelow,
+		Entries:  buildEntries(),
+		PaneOpen: ap.termOpen,
+		OnHide: func() {
+			ap.termOpen = false
+			ap.termFocus = false
+		},
+		OnSelect: func(idx int) {
+			if idx >= len(ap.termList) {
+				ap.spawnTerminal()
+				return
+			}
+			ap.termPane = ap.termList[idx].pane
+			ap.termOpen = true
+			ap.termFocus = true
+		},
+		OnKill: func(idx int) {
+			if idx < 0 || idx >= len(ap.termList) {
+				return
+			}
+			killed := ap.termList[idx]
+			if killed.pane != nil {
+				killed.pane.Close()
+			}
+			ap.termList = append(ap.termList[:idx], ap.termList[idx+1:]...)
+			if ap.termPane == killed.pane {
+				if len(ap.termList) > 0 {
+					ap.termPane = ap.termList[len(ap.termList)-1].pane
+				} else {
+					ap.termPane = nil
+					ap.termOpen = false
+					ap.termFocus = false
+				}
+			}
+			m.Entries = buildEntries()
+		},
+	}
+	ap.activeQuick = m
 }
 
 func (ap *app) targetRoot() string {

@@ -16,6 +16,32 @@ type DaemonState struct {
 	PID       int    `json:"pid"`
 	URL       string `json:"url"`
 	TargetDir string `json:"target_dir,omitempty"`
+	Version   string `json:"version,omitempty"`
+}
+
+// BinaryFingerprint returns a fast build/binary stamp (size:mtime) for the
+// current executable so stale daemons can be detected and replaced.
+func BinaryFingerprint() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+}
+
+// StopAndWaitDaemon stops the running daemon and waits briefly for it to exit.
+func StopAndWaitDaemon(st DaemonState) {
+	_ = StopDaemon()
+	for i := 0; i < 20; i++ {
+		if !DaemonHealthy(st) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func daemonStatePath() (string, error) {
@@ -76,6 +102,7 @@ func StartDaemon(host string, port int, args []string) (DaemonState, error) {
 		PID:       cmd.Process.Pid,
 		URL:       fmt.Sprintf("http://%s:%d", urlHost, port),
 		TargetDir: targetDir,
+		Version:   BinaryFingerprint(),
 	}
 	b, _ := json.MarshalIndent(st, "", "  ")
 	if err := os.WriteFile(statePath, append(b, '\n'), 0o644); err != nil {

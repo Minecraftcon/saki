@@ -200,6 +200,31 @@
             const q = u.searchParams.get("q") || "";
             return origFetch("/v1/files?q=" + encodeURIComponent(q));
         }
+        if (path === "/api/pty/spawn" && method === "POST") {
+            const r = await origFetch("/v1/pty", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: init?.body || "{}"
+            });
+            const d = await r.json().catch(() => ({}));
+            return jsonRes({ pty_id: d.id, id: d.id }, r.status);
+        }
+        if (path.startsWith("/api/pty/input/")) {
+            const id = decodeURIComponent(path.slice("/api/pty/input/".length));
+            return origFetch("/v1/pty/" + encodeURIComponent(id) + "/input", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: init?.body || "{}"
+            });
+        }
+        if (path.startsWith("/api/pty/resize/")) {
+            const id = decodeURIComponent(path.slice("/api/pty/resize/".length));
+            return origFetch("/v1/pty/" + encodeURIComponent(id) + "/resize", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: init?.body || "{}"
+            });
+        }
         if (path === "/api/skills") return origFetch("/v1/skills");
         if (path === "/api/build/projects") return jsonRes({ projects: [] });
         if (path === "/api/mcp/servers") return jsonRes({ servers: [] });
@@ -207,4 +232,16 @@
         if (path === "/api/config") return jsonRes({});
         return jsonRes({ ok: true });
     };
+
+    const OrigEventSource = window.EventSource;
+    if (OrigEventSource) {
+        window.EventSource = function (url, opts) {
+            if (typeof url === "string" && url.startsWith("/api/pty/stream/")) {
+                const id = decodeURIComponent(url.slice("/api/pty/stream/".length));
+                return new OrigEventSource("/v1/pty/" + encodeURIComponent(id) + "/stream", opts);
+            }
+            return new OrigEventSource(url, opts);
+        };
+        window.EventSource.prototype = OrigEventSource.prototype;
+    }
 })();

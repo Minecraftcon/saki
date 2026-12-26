@@ -1,6 +1,7 @@
 package components
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -23,19 +24,33 @@ const (
 	vtAttrItalic    int16 = 1 << 4
 )
 
+// RemotePTYBackend connects TermPane to a daemon-hosted PTY (e.g. /v1/pty)
+// instead of spawning a local shell.
+type RemotePTYBackend interface {
+	Spawn(cols, rows int) (id string, err error)
+	Stream(ctx context.Context, id string, onData func([]byte)) error
+	Write(id string, data []byte) error
+	Resize(id string, cols, rows int) error
+	Close(id string) error
+}
+
 // TermPane hosts a real shell PTY rendered through a vt10x terminal emulator
 // inside the TUI split-screen pane.
 type TermPane struct {
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	ptmx     *os.File
-	vt       vt10x.Terminal
-	running  bool
-	lastCols int
-	lastRows int
-	onOutput func()
-	dirty    atomic.Bool
-	ver      atomic.Uint64
+	Remote RemotePTYBackend
+
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	ptmx         *os.File
+	remoteID     string
+	remoteCancel context.CancelFunc
+	vt           vt10x.Terminal
+	running      bool
+	lastCols     int
+	lastRows     int
+	onOutput     func()
+	dirty        atomic.Bool
+	ver          atomic.Uint64
 }
 
 // NewTermPane constructs a closed TermPane. Call Start to spawn the shell.
@@ -66,15 +81,52 @@ func (p *TermPane) Start(cols, rows int) error {
 		p.mu.Unlock()
 		return nil
 	}
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/sh"
-	}
 	if cols < 10 {
 		cols = 80
 	}
 	if rows < 3 {
 		rows = 10
+	}
+	if p.Remote != nil {
+		rem := p.Remote
+		p.mu.Unlock()
+		id, err := rem.Spawn(cols, rows)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		rw := &remotePTYWriter{rem: rem, id: id}
+		p.mu.Lock()
+		p.remoteID = id
+		p.remoteCancel = cancel
+		p.vt = vt10x.New(vt10x.WithSize(cols, rows), vt10x.WithWriter(rw))
+		p.running = true
+		p.lastCols = cols
+		p.lastRows = rows
+		p.ver.Add(1)
+		p.mu.Unlock()
+		go func(vt vt10x.Terminal) {
+			_ = rem.Stream(ctx, id, func(chunk []byte) {
+				_, _ = vt.Write(chunk)
+				p.ver.Add(1)
+				p.dirty.Store(true)
+			})
+			_, _ = vt.Write([]byte("\r\n[term exited]\r\n"))
+			p.ver.Add(1)
+			p.dirty.Store(true)
+			p.mu.Lock()
+			if p.remoteID == id {
+				p.running = false
+				p.remoteID = ""
+			}
+			p.mu.Unlock()
+		}(p.vt)
+		go p.notifyLoop(nil)
+		return nil
+	}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
 	}
 	cmd := exec.Command(shell)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
@@ -159,7 +211,9 @@ func (p *TermPane) Resize(cols, rows int) {
 	p.mu.Lock()
 	f := p.ptmx
 	vt := p.vt
-	if f == nil || vt == nil || (cols == p.lastCols && rows == p.lastRows) {
+	rem := p.Remote
+	remID := p.remoteID
+	if (f == nil && remID == "") || vt == nil || (cols == p.lastCols && rows == p.lastRows) {
 		p.mu.Unlock()
 		return
 	}
@@ -171,19 +225,40 @@ func (p *TermPane) Resize(cols, rows int) {
 	// it in vt.Lock() here self-deadlocks (sync.Mutex is not
 	// reentrant) on the first real size change, freezing the pane.
 	vt.Resize(cols, rows)
-	_ = pty.Setsize(f, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	if rem != nil && remID != "" {
+		_ = rem.Resize(remID, cols, rows)
+	} else if f != nil {
+		_ = pty.Setsize(f, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	}
 }
 
 // Write sends raw bytes to the PTY stdin.
 func (p *TermPane) Write(b []byte) error {
 	p.mu.Lock()
 	f := p.ptmx
+	rem := p.Remote
+	remID := p.remoteID
 	p.mu.Unlock()
+	if rem != nil && remID != "" {
+		return rem.Write(remID, b)
+	}
 	if f == nil {
 		return io.ErrClosedPipe
 	}
 	_, err := f.Write(b)
 	return err
+}
+
+type remotePTYWriter struct {
+	rem RemotePTYBackend
+	id  string
+}
+
+func (w *remotePTYWriter) Write(p []byte) (int, error) {
+	if err := w.rem.Write(w.id, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // HandleKey forwards a tcell key event to the PTY.
@@ -244,13 +319,25 @@ func (p *TermPane) Close() {
 	p.mu.Lock()
 	cmd := p.cmd
 	f := p.ptmx
+	rem := p.Remote
+	remID := p.remoteID
+	remCancel := p.remoteCancel
 	p.cmd = nil
 	p.ptmx = nil
+	p.remoteID = ""
+	p.remoteCancel = nil
 	p.vt = nil
 	p.running = false
 	p.lastCols = 0
 	p.lastRows = 0
 	p.mu.Unlock()
+
+	if remCancel != nil {
+		remCancel()
+	}
+	if rem != nil && remID != "" {
+		go func() { _ = rem.Close(remID) }()
+	}
 
 	if f != nil {
 		_ = f.Close()

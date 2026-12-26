@@ -33,13 +33,18 @@ const version = "0.1.0"
 // that daemon (see tui.Options.ServerURL). Returns "" on failure, in
 // which case the TUI falls back to direct in-process mode.
 func ensureDaemon(cfg config.Config, targetDir, provider, model, baseURL, httpURL, mcpCmd string) string {
+	wantVer := server.BinaryFingerprint()
 	if st, err := server.LoadDaemonState(); err == nil && server.DaemonHealthy(st) {
-		if st.TargetDir == "" || st.TargetDir == targetDir {
+		if st.TargetDir != "" && st.TargetDir != targetDir {
+			// Another directory's daemon is already running on the default port;
+			// run this TUI independently in targetDir instead of locking onto it.
+			return ""
+		}
+		if wantVer == "" || st.Version == wantVer {
 			return st.URL
 		}
-		// Another directory's daemon is already running on the default port;
-		// run this TUI independently in targetDir instead of locking onto it.
-		return ""
+		log.Printf("daemon: version changed (%q -> %q); replacing pid %d", st.Version, wantVer, st.PID)
+		server.StopAndWaitDaemon(st)
 	}
 	args := []string{
 		"--target", targetDir,

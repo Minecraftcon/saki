@@ -16,6 +16,7 @@ import (
 )
 
 type taskDirCtxKey struct{}
+type sessionIDCtxKey struct{}
 
 // WithTaskDir attaches a session task log directory to ctx.
 func WithTaskDir(ctx context.Context, dir string) context.Context {
@@ -25,6 +26,19 @@ func WithTaskDir(ctx context.Context, dir string) context.Context {
 // TaskDirFromContext returns the session task log directory from ctx, if any.
 func TaskDirFromContext(ctx context.Context) string {
 	if v, ok := ctx.Value(taskDirCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithSessionID attaches a session ID to ctx.
+func WithSessionID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, sessionIDCtxKey{}, id)
+}
+
+// SessionIDFromContext returns the session ID from ctx, if any.
+func SessionIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(sessionIDCtxKey{}).(string); ok {
 		return v
 	}
 	return ""
@@ -48,6 +62,7 @@ var KeycodeMap = map[string]string{
 // TaskInfo is the JSON-serializable snapshot of a background PTY task.
 type TaskInfo struct {
 	TaskID        string  `json:"task_id"`
+	SessionID     string  `json:"session_id,omitempty"`
 	Command       string  `json:"command"`
 	Status        string  `json:"status"` // "running", "completed", "failed", "killed"
 	ExitCode      int     `json:"exit_code,omitempty"`
@@ -89,6 +104,7 @@ func (ti TaskInfo) NotificationXML() string {
 
 type bgTask struct {
 	id        string
+	sessionID string
 	command   string
 	cmd       *exec.Cmd
 	ptmx      *os.File
@@ -126,9 +142,14 @@ func (m *TaskManager) SetOnDone(fn func(TaskInfo)) {
 	m.mu.Unlock()
 }
 
-// Promote hands an already-started PTY command to the TaskManager, continuing
-// to read into a log file under logDir until the process exits or is killed.
+// Promote hands an already-started PTY command to the TaskManager.
 func (m *TaskManager) Promote(cmd *exec.Cmd, ptmx *os.File, command, logDir string, initialOut []byte, onOutput func(string), readDone <-chan struct{}) TaskInfo {
+	return m.PromoteWithSession(cmd, ptmx, command, logDir, "", initialOut, onOutput, readDone)
+}
+
+// PromoteWithSession hands an already-started PTY command to the TaskManager
+// tagged with sessionID.
+func (m *TaskManager) PromoteWithSession(cmd *exec.Cmd, ptmx *os.File, command, logDir, sessionID string, initialOut []byte, onOutput func(string), readDone <-chan struct{}) TaskInfo {
 	m.mu.Lock()
 	m.nextID++
 	id := fmt.Sprintf("t-%d", m.nextID)
@@ -147,6 +168,7 @@ func (m *TaskManager) Promote(cmd *exec.Cmd, ptmx *os.File, command, logDir stri
 	now := time.Now()
 	t := &bgTask{
 		id:           id,
+		sessionID:    sessionID,
 		command:      command,
 		cmd:          cmd,
 		ptmx:         ptmx,
@@ -417,6 +439,7 @@ func (m *TaskManager) snapshotLocked(t *bgTask, tailLines int) TaskInfo {
 	}
 	return TaskInfo{
 		TaskID:        t.id,
+		SessionID:     t.sessionID,
 		Command:       t.command,
 		Status:        t.status,
 		ExitCode:      t.exitCode,

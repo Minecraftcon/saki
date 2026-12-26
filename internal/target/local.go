@@ -797,7 +797,7 @@ func (l *LocalTarget) runCommandPTY(ctx context.Context, dir, command string, ti
 		promoted = true
 		initial := append([]byte(nil), out.Bytes()...)
 		mu.Unlock()
-		info := l.tasks.Promote(cmd, ptmx, command, TaskDirFromContext(ctx), initial, nil, readDone)
+		info := l.tasks.PromoteWithSession(cmd, ptmx, command, TaskDirFromContext(ctx), SessionIDFromContext(ctx), initial, nil, readDone)
 		// Tail lines can still be enormous; cap the inline output (the
 		// full stream is already in log_file).
 		outputTail := info.OutputTail

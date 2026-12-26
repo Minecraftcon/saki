@@ -196,6 +196,21 @@ if [ "$INSTALL" = "1" ]; then
     else
         echo "warning: saki skill source not found ($SKILL_SRC); skipping skill install" >&2
     fi
+
+    # Auto-install/update WebUI assets into ~/.saki/webui so the binary
+    # stays lean without embedding ~36MB of static assets.
+    WEBUI_SRC="$SCRIPT_DIR/internal/server/webui"
+    WEBUI_DEST="$HOME/.saki/webui"
+    if [ -d "$WEBUI_SRC" ]; then
+        mkdir -p "$WEBUI_DEST"
+        if command -v rsync >/dev/null 2>&1; then
+            rsync -a --delete "$WEBUI_SRC/" "$WEBUI_DEST/"
+        else
+            rm -rf "$WEBUI_DEST"
+            cp -r "$WEBUI_SRC" "$WEBUI_DEST"
+        fi
+        echo "Synced WebUI to $WEBUI_DEST"
+    fi
 fi
 
 echo "Done: $OUTPUT"

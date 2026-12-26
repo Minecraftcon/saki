@@ -19,6 +19,7 @@ import (
 	"saki/internal/netx"
 	"saki/internal/skills"
 	"saki/internal/target"
+	"saki/internal/tui/components"
 )
 
 // HTTP client for talking to a `saki serve` daemon. When
@@ -113,6 +114,78 @@ func createProviderViaServer(ctx context.Context, serverURL string, add *pending
 }
 
 // ---- remoteAPI: full daemon client used in --server mode ----
+
+type remotePTYClient struct {
+	c *remoteAPI
+}
+
+func (c *remoteAPI) ptyBackend() components.RemotePTYBackend {
+	return &remotePTYClient{c: c}
+}
+
+func (p *remotePTYClient) Spawn(cols, rows int) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var res struct {
+		ID string `json:"id"`
+	}
+	if err := p.c.doJSON(ctx, http.MethodPost, "/v1/pty", map[string]int{"cols": cols, "rows": rows}, &res); err != nil {
+		return "", err
+	}
+	return res.ID, nil
+}
+
+func (p *remotePTYClient) Stream(ctx context.Context, id string, onData func([]byte)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.c.base+"/v1/pty/"+url.PathEscape(id)+"/stream", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := p.c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		raw := strings.TrimSpace(line[5:])
+		var msg struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+		}
+		if json.Unmarshal([]byte(raw), &msg) == nil {
+			if msg.Type == "exit" {
+				return nil
+			}
+			if msg.Data != "" && onData != nil {
+				onData([]byte(msg.Data))
+			}
+		}
+	}
+	return scanner.Err()
+}
+
+func (p *remotePTYClient) Write(id string, data []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return p.c.doJSON(ctx, http.MethodPost, "/v1/pty/"+url.PathEscape(id)+"/input", map[string]string{"input": string(data)}, nil)
+}
+
+func (p *remotePTYClient) Resize(id string, cols, rows int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return p.c.doJSON(ctx, http.MethodPost, "/v1/pty/"+url.PathEscape(id)+"/resize", map[string]int{"cols": cols, "rows": rows}, nil)
+}
+
+func (p *remotePTYClient) Close(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return p.c.doJSON(ctx, http.MethodDelete, "/v1/pty/"+url.PathEscape(id), nil, nil)
+}
 
 func (c *remoteAPI) listSkills(ctx context.Context) ([]skills.Skill, error) {
 	var res struct {

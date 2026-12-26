@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"saki/internal/agent"
 	"saki/internal/config"
@@ -14,8 +15,10 @@ import (
 
 // Server exposes saki over HTTP/REST and Server-Sent Events (SSE).
 type Server struct {
-	agent *agent.Agent
-	mux   *http.ServeMux
+	agent   *agent.Agent
+	mux     *http.ServeMux
+	ptyOnce sync.Once
+	ptys    *ptyManager
 }
 
 // New creates a new HTTP/SSE Server wrapping the given Agent.
@@ -50,6 +53,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/sessions/{id}", s.handleDeleteSession)
 	s.mux.HandleFunc("GET /v1/files", s.handleFiles)
 	s.mux.HandleFunc("GET /v1/skills", s.handleGetSkills)
+	s.mux.HandleFunc("POST /v1/pty", s.handleCreatePTY)
+	s.mux.HandleFunc("GET /v1/pty/{id}/stream", s.handleStreamPTY)
+	s.mux.HandleFunc("POST /v1/pty/{id}/input", s.handleInputPTY)
+	s.mux.HandleFunc("POST /v1/pty/{id}/resize", s.handleResizePTY)
+	s.mux.HandleFunc("DELETE /v1/pty/{id}", s.handleDeletePTY)
 	s.mux.HandleFunc("POST /v1/compact", s.handleCompact)
 	s.mux.HandleFunc("GET /v1/models/registry", s.handleGetModelRegistry)
 	s.mux.HandleFunc("POST /v1/models/registry", s.handlePostModelRegistry)

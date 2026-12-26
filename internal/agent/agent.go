@@ -44,6 +44,19 @@ type Session struct {
 	Compaction       *CompactionState `json:"compaction,omitempty"`
 	SeenInstructions map[string]bool  `json:"seen_instructions,omitempty"`
 	mu               sync.Mutex
+	notifications    *NotificationQueue
+	activeRuns       atomic.Int32
+	onEvent          func(Event)
+}
+
+// Notifications returns the session's NotificationQueue.
+func (s *Session) Notifications() *NotificationQueue {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.notifications == nil {
+		s.notifications = NewNotificationQueue()
+	}
+	return s.notifications
 }
 
 // SystemPromptBuilder builds fresh per-turn system instructions.
@@ -274,18 +287,60 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 
 	a.activeRuns.Add(1)
 	defer a.activeRuns.Add(-1)
-	nq := a.Notifications()
+	sess.activeRuns.Add(1)
+	sess.mu.Lock()
+	sess.onEvent = onEvent
+	sess.mu.Unlock()
+	defer func() {
+		sess.activeRuns.Add(-1)
+		sess.mu.Lock()
+		sess.onEvent = nil
+		changed := false
+		for i := range sess.Messages {
+			if sess.Messages[i].Reasoning != "" {
+				sess.Messages[i].Reasoning = ""
+				changed = true
+			}
+		}
+		if changed {
+			_ = store.Save(sess)
+		}
+		sess.mu.Unlock()
+	}()
+	ctx = target.WithSessionID(ctx, sess.ID)
+	nq := sess.Notifications()
 	repeatGuard := newToolRepeatGuard()
 
-	// Hook background task completions into the unified NotificationQueue
-	// and emit a task_done event for TUI/SSE listeners.
+	// Hook background task completions into the owning session's NotificationQueue
+	// and emit a task_done event to that session's active listener.
 	for _, tgt := range a.registry.Targets() {
 		if lt, ok := tgt.(*target.LocalTarget); ok && lt.Tasks() != nil {
 			lt.Tasks().SetOnDone(func(info target.TaskInfo) {
 				xml := info.NotificationXML()
-				nq.Push(xml, a.activeRuns.Load() == 0)
-				if onEvent != nil {
-					onEvent(Event{
+				targetSess := sess
+				if info.SessionID != "" {
+					a.mu.RLock()
+					found := a.sessions[info.SessionID]
+					a.mu.RUnlock()
+					if found != nil {
+						targetSess = found
+					}
+				}
+				targetNQ := targetSess.Notifications()
+				if a.notifications != nil {
+					a.notifications.mu.Lock()
+					wake := a.notifications.onWake
+					a.notifications.mu.Unlock()
+					if wake != nil {
+						targetNQ.SetOnWake(wake)
+					}
+				}
+				targetNQ.Push(xml, targetSess.activeRuns.Load() == 0)
+				targetSess.mu.Lock()
+				evFn := targetSess.onEvent
+				targetSess.mu.Unlock()
+				if evFn != nil {
+					evFn(Event{
 						Type:       "task_done",
 						ToolName:   info.TaskID,
 						Content:    xml,
