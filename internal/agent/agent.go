@@ -53,6 +53,12 @@ type Session struct {
 func (s *Session) Notifications() *NotificationQueue {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.notificationsLocked()
+}
+
+// notificationsLocked returns the session's NotificationQueue when s.mu is
+// already held by the caller.
+func (s *Session) notificationsLocked() *NotificationQueue {
 	if s.notifications == nil {
 		s.notifications = NewNotificationQueue()
 	}
@@ -288,27 +294,15 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	a.activeRuns.Add(1)
 	defer a.activeRuns.Add(-1)
 	sess.activeRuns.Add(1)
-	sess.mu.Lock()
+	// sess.mu is already held for the entire run (see above); no nested
+	// locks on it or Go's non-reentrant mutex deadlocks before any LLM call.
 	sess.onEvent = onEvent
-	sess.mu.Unlock()
 	defer func() {
 		sess.activeRuns.Add(-1)
-		sess.mu.Lock()
 		sess.onEvent = nil
-		changed := false
-		for i := range sess.Messages {
-			if sess.Messages[i].Reasoning != "" {
-				sess.Messages[i].Reasoning = ""
-				changed = true
-			}
-		}
-		if changed {
-			_ = store.Save(sess)
-		}
-		sess.mu.Unlock()
 	}()
 	ctx = target.WithSessionID(ctx, sess.ID)
-	nq := sess.Notifications()
+	nq := sess.notificationsLocked()
 	repeatGuard := newToolRepeatGuard()
 
 	// Hook background task completions into the owning session's NotificationQueue
@@ -357,14 +351,12 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 
 	for turn := 0; a.maxTurns <= 0 || turn < a.maxTurns; turn++ {
 		if notePrompt := nq.DrainPrompt(); notePrompt != "" {
-			sess.mu.Lock()
 			sess.Messages = append(sess.Messages, llm.Message{
 				Role:    llm.RoleUser,
 				Content: notePrompt,
 			})
 			sess.UpdatedAt = time.Now()
 			_ = store.Save(sess)
-			sess.mu.Unlock()
 		}
 		// Re-assemble system context per turn so edits to AGENTS.md,
 		// sysprompt.json, settings, or model/provider take effect live.
