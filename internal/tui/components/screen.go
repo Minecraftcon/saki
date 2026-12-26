@@ -124,6 +124,15 @@ func WrapStyledLines(text string, width int, base tcell.Style) [][]StyledCell {
 	if width < 1 {
 		width = 1
 	}
+	const maxWrapTextBytes = 128 * 1024
+	if len(text) > maxWrapTextBytes {
+		tail := text[len(text)-maxWrapTextBytes:]
+		if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
+			text = tail[nl+1:]
+		} else {
+			text = tail
+		}
+	}
 	var out [][]StyledCell
 	for _, raw := range strings.Split(text, "\n") {
 		out = append(out, wrapOneLine(ParseANSILine(raw, base), width)...)
@@ -428,6 +437,15 @@ func (sv *ScreenView) wrapTranscript(text string, width int) ([][]StyledCell, []
 		sv.wrapCache = make(map[string][][]StyledCell)
 		sv.wrapCacheKey = cacheKey
 	}
+	const maxWrapTextBytes = 128 * 1024
+	if len(text) > maxWrapTextBytes {
+		tail := text[len(text)-maxWrapTextBytes:]
+		if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
+			text = tail[nl+1:]
+		} else {
+			text = tail
+		}
+	}
 	var out [][]StyledCell
 	var starts []int
 	for _, raw := range strings.Split(text, "\n") {
@@ -437,10 +455,12 @@ func (sv *ScreenView) wrapTranscript(text string, width int) ([][]StyledCell, []
 			continue
 		}
 		rows := wrapOneLine(ParseANSILine(raw, sv.BaseStyle), width)
-		if len(sv.wrapCache) > 8000 {
-			sv.wrapCache = make(map[string][][]StyledCell)
+		if len(raw) <= 1024 {
+			if len(sv.wrapCache) > 1000 {
+				sv.wrapCache = make(map[string][][]StyledCell)
+			}
+			sv.wrapCache[raw] = rows
 		}
-		sv.wrapCache[raw] = rows
 		out = append(out, rows...)
 	}
 	return out, starts

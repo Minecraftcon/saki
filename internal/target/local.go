@@ -451,11 +451,16 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 				out = strings.Join(lines[start-1:end], "\n")
 			}
 		} else {
+			const defaultMaxLines = 400
 			const maxReadBytes = 64 * 1024
-			if len(data) > maxReadBytes {
-				out = string(data[:maxReadBytes]) + fmt.Sprintf("\n... (truncated, %d total bytes)", len(data))
+			lines := strings.Split(string(data), "\n")
+			if len(lines) > defaultMaxLines {
+				out = strings.Join(lines[:defaultMaxLines], "\n") + fmt.Sprintf("\n... (showing lines 1-%d of %d; pass start_line/end_line to read more)", defaultMaxLines, len(lines))
 			} else {
 				out = string(data)
+			}
+			if len(out) > maxReadBytes {
+				out = out[:maxReadBytes] + fmt.Sprintf("\n... (truncated at %d bytes, %d total bytes)", maxReadBytes, len(data))
 			}
 		}
 		if tracker := instructionTrackerFromContext(ctx); tracker != nil {

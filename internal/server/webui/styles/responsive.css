@@ -1,0 +1,140 @@
+/* =========================================================
+   RESPONSIVE BREAKPOINTS & MOBILE PERFORMANCE
+   ========================================================= */
+@media (max-width: 768px), (pointer: coarse) {
+    .message,
+    .search-badge-item {
+        animation: none !important;
+    }
+
+    /* 2. Isolated compositor-thread scrolling without conflicting touch locks */
+    #chat {
+        scroll-behavior: auto !important;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    /* 4. Strip ALL expensive GPU backdrop-filter blur passes on mobile to save VRAM and fillrate */
+    .composer,
+    .composer-dock,
+    .chat-scroll-btn,
+    .deepsearch-stats-box,
+    .mobile-msg-actions,
+    .modal-overlay,
+    .modal-backdrop,
+    .model-picker-backdrop,
+    .command-output-box,
+    .settings-screen,
+    .settings-modal-backdrop,
+    .panel-search-bar,
+    .search-pill-input,
+    .mention-dropdown,
+    .bottom-sheet {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+    }
+
+    .composer,
+    .composer-dock {
+        background: var(--input-bg) !important;
+        box-shadow: 0 2px 10px var(--shadow) !important;
+    }
+
+    .chat-scroll-btn {
+        background: var(--surface-2) !important;
+        border: 1px solid var(--border) !important;
+        box-shadow: 0 2px 10px var(--shadow) !important;
+        transition: opacity 0.15s ease, visibility 0.15s ease !important;
+    }
+}
+
+/* Explicit Android OS fallback safeguard (active even in desktop mode emulation) */
+.is-android,
+.is-android * {
+    -webkit-tap-highlight-color: transparent !important;
+}
+
+.is-android .message,
+.is-android .search-badge-item {
+    animation: none !important;
+}
+
+.is-android #chat {
+    scroll-behavior: auto !important;
+    -webkit-overflow-scrolling: touch;
+}
+
+.is-android .composer,
+.is-android .composer-dock,
+.is-android .chat-scroll-btn,
+.is-android .modal-backdrop,
+.is-android .model-picker-backdrop {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+.is-android .composer,
+.is-android .composer-dock {
+    background: var(--input-bg) !important;
+    box-shadow: 0 2px 10px var(--shadow) !important;
+}
+
+@media (max-width: 600px) {
+    header { 
+        padding: 0 max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px)); 
+        font-size: 16px; 
+    }
+    #chat { 
+        padding: 16px 12px; 
+        padding-bottom: max(220px, 50vh); 
+    }
+    .user { 
+        max-width: 90%; 
+    }
+    .composer,
+    .composer-dock { 
+        border-radius: 20px;
+        margin-left: auto;
+        margin-right: auto;
+        /* Mobile GPU acceleration: bypass expensive multi-pass blur on mobile GPUs */
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        background: var(--input-bg) !important;
+    }
+    #inputArea {
+        padding: 10px max(12px, env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+        box-sizing: border-box;
+        max-width: 100vw;
+    }
+    .bottom-sheet {
+        transform: translate3d(0, 100%, 0);
+    }
+    .bottom-sheet.open {
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+@media (min-width: 769px) and (pointer: fine) {
+    .mobile-msg-actions {
+        display: none !important;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+
+    .plan-lucide-spin,
+    svg.plan-lucide-spin,
+    .plan-dock-card svg.lucide-loader-2,
+    .plan-dock-spinner,
+    .chat-item-spinner,
+    .todo-spinner {
+        animation-duration: 0.75s !important;
+        animation-iteration-count: infinite !important;
+    }
+}
+

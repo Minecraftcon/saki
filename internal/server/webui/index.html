@@ -1,1411 +1,609 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0a0a0a">
-<meta name="color-scheme" content="dark">
-<title>saki web</title>
-<link rel="icon" href="data:,">
-<style>
-  :root {
-    --bg-out: #000000;
-    --bg: #0a0a0a;
-    --panel2: #1a1a1a;
-    --panel3: #262626;
-    --inset: #111111;
-    --text: #f2f2f2;
-    --muted: #9a9a9a;
-    --accent: #ffffff;
-    --user-bubble: #232323;
-    --danger: #ffffff;
-    --ok: #ffffff;
-  }
-  * { box-sizing: border-box; }
-  html { height: 100%; -webkit-text-size-adjust: 100%; }
-  body {
-    margin: 0; background: var(--bg-out); color: var(--text);
-    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    height: 100dvh; padding: 22px 12px 12px; display: flex; flex-direction: column; overflow: hidden;
-    -webkit-tap-highlight-color: transparent;
-  }
-  .field { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-  #drawerActions { display: none; }
-  button, select, textarea, input { font: inherit; color: inherit; }
-  button { cursor: pointer; }
-  button:disabled { opacity: .45; cursor: default; }
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#0f0f0f">
+    <title>saki</title>
+    <script src="/saki-adapter.js"></script>
 
-  /* One flat rounded box; everything lives inside it, separated by
-     space rather than lines or boxes. */
-  .app {
-    flex: 1; display: flex; flex-direction: column; min-height: 0;
-    background: var(--bg); border-radius: 26px; overflow: hidden;
-  }
+    <!-- Native PWA flags -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="mobile-web-app-capable" content="yes">
 
-  header.topbar {
-    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-    padding: 14px 18px 8px;
-  }
-  .brand { font-weight: 600; font-size: 16px; }
-  .brand span { color: var(--muted); font-weight: 400; }
-  .topbar select {
-    background: var(--panel2); border: none; border-radius: 8px;
-    padding: 6px 8px; max-width: 220px; outline: none;
-  }
-  .topbar label { font-size: 12.5px; color: var(--muted); }
-  .spacer { flex: 1; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; flex: 0 0 auto; }
-  .dot.ok { background: var(--ok); }
-  .dot.bad { background: transparent; box-shadow: inset 0 0 0 2px #f2f2f2; }
-  .health { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-  .btn {
-    background: transparent; border: none; border-radius: 8px;
-    padding: 6px 10px; white-space: nowrap; color: var(--muted);
-  }
-  .btn:hover:not(:disabled) { color: var(--text); background: var(--panel2); }
-  .btn.primary { background: var(--panel3); color: var(--text); font-weight: 500; }
-  .btn.primary:hover:not(:disabled) { background: #333333; }
-  .btn.danger { color: var(--danger); }
-  #menuBtn { display: none; }
+    <!-- Puter -->
+    <script src="https://js.puter.com/v2/"></script>
 
-  /* Stats are plain text runs, not chips. */
-  .stat {
-    display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
-    font-size: 12.5px; color: var(--muted); white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-  .stat .v { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
-  .stat .ctxbar {
-    width: 64px; height: 5px; border-radius: 3px; overflow: hidden;
-    background: var(--panel2); flex: 0 0 auto;
-  }
-  .stat .ctxbar .fill { display: block; height: 100%; width: 0%; background: var(--accent); }
-  .stat .ctxbar .fill.hot { background: #f2f2f2; animation: toolPulse 1s ease-in-out infinite; }
-  #statSid { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+    <!-- Vendor libraries served locally (no CDN required) -->
 
-  .banner {
-    display: none; background: #e8e8e8; color: #0a0a0a; font-weight: 500;
-    padding: 8px 18px; font-size: 14px;
-  }
-  .banner.show { display: block; }
+    <!-- UI Font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
 
-  .layout { display: flex; flex: 1; min-height: 0; position: relative; }
-  aside.sidebar {
-    width: 272px; flex: 0 0 auto;
-    display: flex; flex-direction: column; min-height: 0; padding-top: 4px;
-  }
-  .sidebar .newbtn { margin: 10px 14px 8px; }
-  #sessionSearch {
-    margin: 0 14px 2px; background: var(--panel2); border: none;
-    border-radius: 10px; padding: 7px 10px; outline: none; font-size: 13.5px;
-  }
-  .sidebar h2 { font-size: 12.5px; color: var(--muted); font-weight: 500; margin: 14px 16px 6px; }
-  #sessionList { flex: 1; overflow-y: auto; padding: 0 8px 8px; min-height: 70px; }
-  #toolsList, #targetsList { max-height: 176px; overflow-y: auto; padding: 0 12px 10px; }
-  .side-empty { color: var(--muted); font-size: 13px; padding: 4px 6px; }
-  .session-item {
-    display: flex; align-items: flex-start; gap: 4px; cursor: pointer;
-    border-radius: 10px; padding: 8px 10px; margin-bottom: 2px;
-  }
-  .session-item:hover { background: var(--panel2); }
-  .session-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .session-item.active { background: var(--panel3); }
-  .session-item .grow { flex: 1; min-width: 0; }
-  .session-item .name { display: block; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-item .meta { display: block; font-size: 12px; color: var(--muted); margin-top: 1px; }
-  .session-item .del {
-    flex: 0 0 auto; background: transparent; border: none; color: var(--muted);
-    font-size: 17px; line-height: 1; padding: 3px 7px; border-radius: 8px;
-  }
-  .session-item .del:hover { color: var(--danger); background: var(--panel2); }
-  .tool-row { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 8px; cursor: pointer; font-size: 13.5px; }
-  .tool-row:hover { background: var(--panel2); }
-  .tool-row input { accent-color: var(--accent); width: 15px; height: 15px; flex: 0 0 auto; }
-  .tool-name { font-family: ui-monospace, Menlo, monospace; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .target-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 3px 6px; font-size: 13.5px; }
-  .target-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
-  #scrim { display: none; }
+    <!-- Markdown -->
+    <script src="/vendor/marked/marked.min.js"></script>
 
-  main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  #messages { flex: 1; overflow-y: auto; padding: 18px 18px 10px; }
-  .col { max-width: 800px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-  .empty { color: var(--muted); text-align: center; padding: 48px 16px; }
-  .msg { max-width: 88%; padding: 9px 14px; border-radius: 14px; overflow-wrap: break-word; }
-  .msg.user { align-self: flex-end; background: var(--user-bubble); white-space: pre-wrap; }
-  .msg.assistant { align-self: flex-start; width: 100%; max-width: 100%; padding: 2px 2px; border-radius: 0; background: transparent; position: relative; }
-  .msg.assistant p { margin: 0 0 8px; }
-  .msg.assistant p:last-child { margin-bottom: 0; }
-  .msg.assistant h1, .msg.assistant h2, .msg.assistant h3,
-  .msg.assistant h4, .msg.assistant h5, .msg.assistant h6 { margin: 10px 0 6px; font-size: 1.05em; font-weight: 600; }
-  .msg.assistant ul { margin: 4px 0 8px; padding-left: 22px; }
-  .msg.assistant blockquote { margin: 6px 0; padding-left: 10px; color: var(--muted); }
-  .msg.assistant a { color: var(--text); text-underline-offset: 3px; }
-  .msg code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; background: var(--panel2); border-radius: 5px; padding: 1px 5px; }
-  pre.code {
-    background: var(--inset); border-radius: 10px; padding: 10px 12px;
-    overflow-x: auto; margin: 8px 0; font-size: 13px;
-  }
-  pre.code code { background: none; padding: 0; }
-  .msg.error { align-self: center; background: #e8e8e8; color: #0a0a0a; font-weight: 500; max-width: 100%; }
-  .msg.notice { align-self: center; color: var(--muted); font-size: 13px; padding: 2px 10px; text-align: center; }
-  /* reasoning collapsible: see animated box styles below */
+    <!-- HTML sanitizer -->
+    <script src="/vendor/dompurify/purify.min.js"></script>
 
-  .tool-card { align-self: flex-start; width: 100%; max-width: 100%; background: var(--inset); border-radius: 12px; overflow: hidden; }
-  .tool-card pre {
-    margin: 0; padding: 4px 12px 10px; font-size: 13px;
-    max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: break-word;
-    font-family: ui-monospace, Menlo, monospace;
-  }
-  .tool-card pre.args { color: var(--muted); max-height: 180px; }
-  .tool-card .tag { font-size: 11.5px; color: var(--muted); padding: 8px 12px 0; }
+    <!-- Immediate theme restoration to prevent FOUC -->
+    <script>
+        (function() {
+            try {
+                var t = localStorage.getItem("multiai_theme") || "dark";
+                document.documentElement.setAttribute("data-theme", t);
+                var isLight = (t === "light") || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+                var meta = document.querySelector('meta[name="theme-color"]');
+                if (meta) {
+                    if (isLight) meta.setAttribute("content", "#f8f9fa");
+                    else if (t === "midnight") meta.setAttribute("content", "#000000");
+                    else meta.setAttribute("content", "#0f0f0f");
+                }
+                var s = localStorage.getItem("multiai_ui_style") || "multiai";
+                document.documentElement.setAttribute("data-ui-style", s);
+                if (s === "classics") {
+                    document.documentElement.classList.add("ui-style-classics");
+                } else if (s === "silica") {
+                    document.documentElement.classList.add("ui-style-silica");
+                }
+            } catch (e) {}
+        })();
+    </script>
 
-  .composer-wrap { padding: 8px 18px 12px; }
-  .composer { display: flex; }
-  #input {
-    flex: 1; resize: none; background: var(--panel2); border: none;
-    border-radius: 14px; padding: 12px 14px; min-height: 56px; max-height: 180px; outline: none;
-  }
-  #input:focus { background: var(--panel3); }
+    <!-- Syntax highlighting -->
+    <link id="hljsTheme" rel="stylesheet" href="/vendor/highlightjs/github-dark.min.css">
+    <script>
+        (function() {
+            try {
+                var t = localStorage.getItem("multiai_theme") || "dark";
+                var isLight = (t === "light") || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+                if (isLight) {
+                    var link = document.getElementById("hljsTheme");
+                    if (link) link.setAttribute("href", "/vendor/highlightjs/github.min.css");
+                }
+            } catch (_) {}
+        })();
+    </script>
+    <script src="/vendor/highlightjs/highlight.min.js"></script>
 
-  /* Below the box: status, the long ctx line, small stats, Send. */
-  footer.belowbar {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 8px 22px;
-    padding: 12px 8px 2px; font-size: 12.5px; color: var(--muted);
-  }
-  #status { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #status .err { color: var(--danger); }
-  .bstats { display: flex; align-items: center; gap: 20px; flex: 0 0 auto; }
-  .belowbar .ctxstat { flex: 1 1 260px; }
-  .belowbar .ctxbar { flex: 1 1 180px; width: auto; height: 4px; }
-  #sendBtn { padding: 9px 22px; border-radius: 10px; background: #f2f2f2; color: #0a0a0a; font-weight: 600; }
-  #sendBtn:hover:not(:disabled) { background: #ffffff; }
+    <!-- Ace Code Editor -->
+    <script src="/vendor/ace/ace.js"></script>
 
-  /* Collapsible boxes (tool cards + reasoning), copy button, motion. */
-  * { scrollbar-width: thin; scrollbar-color: #333333 transparent; }
-  ::selection { background: #f2f2f2; color: #0a0a0a; }
-  .box-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .28s ease; }
-  .box-inner { overflow: hidden; min-height: 0; }
-  .tool-card.open .box-body, .reasoning.open .box-body { grid-template-rows: 1fr; }
-  .chev { display: inline-block; color: var(--muted); font-size: 12px; transition: transform .22s ease; flex: 0 0 auto; }
-  .tool-card.open .chev, .reasoning.open .chev { transform: rotate(180deg); }
-  .tool-head, .reasoning-head {
-    display: flex; align-items: center; gap: 8px; width: 100%;
-    background: transparent; border: none; text-align: left; cursor: pointer;
-    font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: var(--muted);
-  }
-  .tool-head { padding: 9px 12px; }
-  .tool-head .tool-name { color: var(--text); font-weight: 600; }
-  .tool-head .chev { margin-left: auto; }
-  .tool-status { font-size: 11px; color: var(--muted); flex: 0 0 auto; }
-  .tool-status.running { color: var(--text); animation: toolPulse 1s ease-in-out infinite; }
-  .tool-status.error { color: var(--text); font-weight: 700; }
-  @keyframes toolPulse { 50% { opacity: .25; } }
-  .reasoning { align-self: flex-start; width: 100%; max-width: 100%; }
-  .reasoning-head { font-family: inherit; padding: 4px 2px; }
-  .reasoning-head .chev { margin-left: 2px; }
-  .reasoning pre {
-    margin: 0; padding: 4px 2px 8px; color: var(--muted); font-size: 13px;
-    white-space: pre-wrap; overflow-wrap: break-word;
-  }
-  .copy-btn {
-    position: absolute; top: 4px; right: 6px;
-    background: var(--panel2); color: var(--muted); border: none; border-radius: 8px;
-    font-size: 11.5px; padding: 4px 9px; opacity: 0; transition: opacity .15s ease;
-  }
-  .msg.assistant:hover .copy-btn, .msg.assistant:focus-within .copy-btn { opacity: 1; }
-  .copy-btn:hover { color: var(--text); background: var(--panel3); }
-  @media (hover: none) { .copy-btn { opacity: .75; } }
-  .sidebar h2.collapsible { cursor: pointer; user-select: none; }
-  .sidebar h2.collapsible::after {
-    content: "▾"; float: right; color: var(--muted); transition: transform .2s ease;
-  }
-  .sidebar h2.collapsible.closed::after { transform: rotate(-90deg); }
-  #toolsList, #targetsList { transition: max-height .28s ease, opacity .2s ease, padding .28s ease; }
-  #toolsList.collapsed, #targetsList.collapsed {
-    max-height: 0 !important; opacity: 0; overflow: hidden !important;
-    padding-top: 0 !important; padding-bottom: 0 !important;
-  }
-  .msg, .tool-card, .reasoning { animation: msgIn .18s ease; }
-  @keyframes msgIn { from { opacity: 0; transform: translateY(4px); } }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { transition: none !important; animation: none !important; }
-  }
+    <!-- KaTeX -->
+    <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+    <script src="/vendor/katex/katex.min.js"></script>
+    <script src="/vendor/katex/auto-render.min.js"></script>
 
-  @media (max-width: 760px) {
-    /* Mobile mode: keep the same rounded card, just tighter. */
-    body { padding: 8px; height: var(--vvh, 100dvh); }
-    .app { border-radius: 20px; }
-    .hide-sm { display: none; }
+    <!-- Lucide Icons -->
+    <script src="/vendor/lucide/lucide.min.js"></script>
 
-    header.topbar { flex-wrap: wrap; gap: 8px; padding: 10px 12px 2px; }
-    .topbar label { display: none; }
-    #modelField { flex: 1 1 100px; min-width: 0; }
-    #modelField select { max-width: none; width: 100%; font-size: 16px; }
-    #providerField select { font-size: 16px; }
-    .health { margin-left: auto; }
-    .health #healthText { display: none; }
-    #menuBtn { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; padding: 0; font-size: 18px; color: var(--text); }
-    #newChatTop { padding: 8px 12px; }
-
-
-    #messages { padding: 12px 12px 8px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-    .msg { max-width: 92%; }
-    .msg.user { padding: 8px 12px; }
-    pre.code { font-size: 12.5px; }
-    .tool-card pre { font-size: 12.5px; max-height: 240px; }
-    .tool-head { padding: 12px; }
-    .reasoning-head { padding: 8px 2px; }
-
-    /* Drawer: stays inside the card. */
-    aside.sidebar {
-      position: absolute; top: 0; left: 0; bottom: 0; z-index: 40;
-      width: min(84vw, 320px); padding-top: 10px;
-      background: #111111; border-radius: 0 16px 16px 0;
-      overflow-y: auto; overscroll-behavior: contain;
-      transform: translateX(-105%); transition: transform .18s ease, visibility .18s;
-      visibility: hidden;
-    }
-    aside.sidebar.open { transform: translateX(0); visibility: visible; }
-    #sessionSearch { font-size: 16px; }
-    #sessionList { max-height: 36vh; flex: 0 0 auto; }
-    #drawerActions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 4px; }
-    #drawerActions:empty { display: none; }
-    #drawerActions .field { flex: 1 1 100%; display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
-    #drawerActions label { font-size: 12.5px; color: var(--muted); }
-    #drawerActions select { width: 100%; max-width: none; font-size: 16px; padding: 9px 10px; border-radius: 10px; }
-    #drawerActions .btn { flex: 1 1 0; text-align: center; padding: 9px 10px; border-radius: 10px; background: var(--panel2); color: var(--text); }
-    #toolsList, #targetsList { max-height: none; overflow: visible; }
-    #scrim.show { display: block; position: absolute; inset: 0; background: rgba(0, 0, 0, .45); z-index: 39; border-radius: inherit; }
-
-    .composer-wrap { padding: 6px 12px 10px; }
-    .composer { gap: 8px; align-items: flex-end; }
-    #input { min-height: 44px; max-height: 132px; padding: 10px 12px; font-size: 16px; }
-    #sendBtn, #stopBtn { height: 44px; padding: 0 14px; border-radius: 12px; flex: 0 0 auto; }
-
-    /* Keep ctx below the card, but compact. */
-    footer.belowbar { flex-wrap: wrap; gap: 6px 14px; padding: 8px 6px 0; }
-    #status { flex: 1 1 120px; font-size: 12px; }
-    #status:empty { display: none; }
-    .bstats { gap: 14px; }
-    .belowbar .ctxstat { order: -1; flex: 1 1 100%; }
-  }
-</style>
+    <!-- Bundled Stylesheets (esbuild: UI/webui/styles/*) -->
+    <link rel="stylesheet" href="./dist/app.css">
+    <link rel="stylesheet" href="/vendor/xterm/xterm.css">
 </head>
 <body>
-<div class="app">
-  <header class="topbar">
-    <button id="menuBtn" class="btn" title="Sessions" aria-label="Toggle sessions">☰</button>
-    <div class="brand">saki<span> web</span></div>
-    <span class="field" id="providerField"><label for="providerSel">Provider</label><select id="providerSel" title="Provider"></select></span>
-    <span class="field" id="modelField"><label for="modelSel">Model</label><select id="modelSel" title="Model"></select></span>
-    <div class="spacer"></div>
-    <span class="health"><span id="healthDot" class="dot"></span><span id="healthText">connecting…</span></span>
-    <button id="exportBtn" class="btn" title="Download this session as markdown">Export</button>
-    <button id="compactBtn" class="btn" title="Compact older context into a summary">Compact</button>
-    <button id="newChatTop" class="btn primary" title="New chat">+ New</button>
-  </header>
 
-  <div id="banner" class="banner"></div>
+<div id="backdrop"></div>
+<div id="rightPanelBackdrop" class="right-panel-backdrop" aria-hidden="true"></div>
 
-  <div class="layout">
-    <aside class="sidebar" id="sidebar">
-      <button id="newChatBtn" class="btn primary newbtn">+ New chat</button>
-      <input id="sessionSearch" type="search" placeholder="Filter sessions…" aria-label="Filter sessions">
-      <h2>Sessions</h2>
-      <div id="sessionList"></div>
-      <div id="drawerActions"></div>
-      <h2>Tools</h2>
-      <div id="toolsList"><div class="side-empty">loading…</div></div>
-      <h2>Targets</h2>
-      <div id="targetsList"><div class="side-empty">loading…</div></div>
-    </aside>
-    <div id="scrim"></div>
-
-    <main>
-      <div id="messages"><div class="col" id="msgCol">
-        <div class="empty" id="emptyState">No messages yet.<br>Type below to talk to the agent — it can read and edit files in the workspace, run commands, and use its tools.</div>
-      </div></div>
-
-      <div class="composer-wrap">
-        <div class="composer">
-          <textarea id="input" rows="1" placeholder="Message saki… (Enter to send, Shift+Enter for a new line)"></textarea>
+<!-- ================= SIDE PANEL ================= -->
+<aside id="sidePanel" class="side-panel" aria-hidden="true">
+    <!-- Panel Header: MultiAI Title & Collapse Button (Always pinned and accessible) -->
+    <div class="panel-header">
+        <div class="panel-brand">
+            <span class="panel-brand-title">MultiAI</span>
         </div>
-      </div>
-    </main>
-  </div>
+        <button id="panelClose" class="icon-btn panel-close-btn" type="button" aria-label="Close panel" title="Close panel">
+            <i data-lucide="panel-left-close"></i>
+        </button>
+    </div>
 
+    <!-- Search View Mode Bar (Revealed smoothly when in search mode) -->
+    <div id="panelSearchBar" class="panel-search-bar" aria-hidden="true">
+        <div class="panel-search-pill">
+            <i data-lucide="search" class="search-pill-icon"></i>
+            <input type="text" id="panelSearchInput" class="panel-search-pill-input" placeholder="Search chats…" autocomplete="off" spellcheck="false" aria-label="Search chats">
+        </div>
+        <button id="panelSearchClose" class="panel-search-close-btn" type="button" aria-label="Exit search" title="Close search">
+            <i data-lucide="x"></i>
+        </button>
+    </div>
+
+    <!-- Normal Panel View: Navigation & Modes (Collapses when search is active) -->
+    <div id="panelNormalView" class="panel-normal-view">
+
+        <!-- Mode Switcher Pill (Chat / Build) -->
+        <div class="panel-mode-wrap">
+            <div class="mode-pill" role="tablist" aria-label="Mode selector">
+                <div class="mode-pill-thumb" aria-hidden="true"></div>
+                <button type="button" id="modeChatBtn" class="mode-pill-item active" role="tab" aria-selected="true" data-mode="chat" tabindex="0">
+                    <i data-lucide="message-square"></i>
+                    <span>Chat</span>
+                </button>
+                <button type="button" id="modeBuildBtn" class="mode-pill-item" role="tab" aria-selected="false" data-mode="build" tabindex="-1">
+                    <i data-lucide="hammer"></i>
+                    <span>Build</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Chat Navigation Actions -->
+        <div id="panelChatNav" class="panel-nav">
+            <button id="newChat" class="panel-nav-btn" type="button" title="Start a new chat">
+                <i data-lucide="square-pen"></i>
+                <span>New Chat</span>
+            </button>
+            <button id="newVoiceBtn" class="panel-nav-btn" type="button" title="Start voice conversation">
+                <i data-lucide="audio-lines"></i>
+                <span>New Voice Chat</span>
+            </button>
+            <button id="newImageBtn" class="panel-nav-btn" type="button" title="Generate an image">
+                <i data-lucide="image"></i>
+                <span>New Image</span>
+            </button>
+        </div>
+
+        <!-- Build Navigation Actions (Visible in Build Mode) -->
+        <div id="panelBuildNav" class="panel-nav" style="display: none;">
+            <button id="addProjectBtn" class="panel-nav-btn" type="button" title="Choose a project directory">
+                <i data-lucide="folder-plus"></i>
+                <span>Add Project</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Chats & Projects Section -->
+    <div class="panel-body">
+        <div id="panelSectionHeader" class="panel-section-header">
+            <span id="panelSectionLabel" class="panel-section-label">Chats</span>
+            <div class="panel-section-actions">
+                <button id="panelAddProjectHeaderBtn" class="panel-sub-btn" type="button" title="Add Project" aria-label="Add project directory" style="display: none;">
+                    <i data-lucide="folder-plus"></i>
+                </button>
+                <button id="panelSearchToggle" class="panel-sub-btn" type="button" title="Search chats" aria-label="Search chats">
+                    <i data-lucide="search"></i>
+                </button>
+            </div>
+        </div>
+
+        <div id="chatList" class="chat-list">
+            <div class="history-empty">No conversations yet</div>
+        </div>
+
+        <div id="projectList" class="project-list" style="display: none;"></div>
+    </div>
+
+    <!-- Footer: Settings & More with Dark Gradient Fade -->
+    <div class="panel-footer">
+        <button id="panelSettingsBtn" class="panel-footer-btn" type="button" aria-label="Settings and more">
+            <div class="panel-footer-left">
+                <i data-lucide="settings"></i>
+                <span>Settings & More</span>
+            </div>
+        </button>
+    </div>
+</aside>
+
+<!-- ================= SLIDING APP SHELL ================= -->
+<div id="appShell">
+    <header>
+        <div class="header-left">
+            <button id="panelToggle" class="icon-btn" type="button" aria-label="Open panel" aria-expanded="false" title="Open panel">
+                <i data-lucide="panel-left"></i>
+            </button>
+        </div>
+
+        <div class="header-center" style="display: none;">
+            <div id="modelPicker" class="model-picker">
+                <button id="modelPickerBtn" class="model-picker-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="Select AI Model">
+                    <span id="modelPickerName" class="model-picker-name">Gemini 2.5 Flash</span>
+                    <i data-lucide="chevron-down" class="model-picker-chevron"></i>
+                </button>
+                <select id="modelSelect" class="sr-only-select" title="Select AI Model" tabindex="-1" aria-hidden="true">
+                    <option value="gemini-2.5-flash" selected>Gemini 2.5 Flash (Fast & Capable)</option>
+                    <option value="dots-studio/dots-3-note-preview:free">dots-3-note-preview (Free)</option>
+                </select>
+            </div>
+        </div>
+
+        <span id="headerChatTitle" class="header-chat-title"></span>
+
+        <div class="header-right">
+            <button id="headerTerminalPill" class="header-terminal-pill" type="button" aria-label="Open Terminal" title="Switch to Terminal (session preserved in background)" style="display: none;">
+                <span class="terminal-pulsing-dot"></span>
+                <span>Terminal</span>
+            </button>
+            <button id="headerNewChatBtn" class="icon-btn" type="button" aria-label="New chat" title="New chat">
+                <i data-lucide="square-pen"></i>
+            </button>
+            <button id="headerRightPanelBtn" class="icon-btn" type="button" aria-label="Toggle Side Panel" title="Toggle Workspace & Tasks Panel (Ctrl+.)">
+                <i data-lucide="panel-right"></i>
+            </button>
+        </div>
+    </header>
+
+    <main id="chat">
+        <div id="chatBottomSentinel" class="chat-bottom-sentinel" aria-hidden="true"></div>
+    </main>
+
+    <!-- Floating Scroll-To-Bottom Button (Grok-style affordance) -->
+    <button id="scrollToBottomBtn" class="chat-scroll-btn" type="button" aria-label="Scroll to bottom" title="Scroll to bottom">
+        <i data-lucide="chevron-down"></i>
+    </button>
+
+    <!-- Start Page Celestial / Aurora Backdrop (Active on welcome screen) -->
+    <div id="startPageBackdrop" class="start-page-backdrop" aria-hidden="true"></div>
+
+    <div id="inputArea"></div>
+
+    <!-- ================= SETTINGS SCREEN CONTAINER ================= -->
+    <div id="settingsContainer"></div>
 </div>
 
-<footer class="belowbar">
-  <div id="status"></div>
-  <span class="stat ctxstat" id="ctxStat">Context <span class="ctxbar"><span class="fill" id="statCtxFill"></span></span><span class="v" id="statCtxText">—</span></span>
-  <div class="bstats">
-    <span class="stat">Tools <span class="v" id="statToolsOn">—</span></span>
-    <span class="stat hide-sm">Skills <span class="v" id="statSkills">—</span></span>
-    <span class="stat hide-sm">Updated <span class="v" id="statUpdated">—</span></span>
-    <span class="stat hide-sm">Session <span class="v" id="statSid">—</span></span>
-  </div>
-  <button id="stopBtn" class="btn danger" style="display:none">Stop</button>
-  <button id="sendBtn" class="btn primary">Send</button>
-</footer>
+<!-- ================= RIGHT WORKSPACE PANEL (TABS, EDITOR, DIFFS, TERMINAL, SEARCH, TASKS) ================= -->
+<aside id="rightPanel" class="right-panel" aria-label="Workspace & Tasks Panel">
+    <div id="rightPanelResizer" class="right-panel-resizer" title="Drag to resize"></div>
+    <div class="right-panel-header">
+        <!-- VS Code-like multi-tab strip on the left -->
+        <div id="rightPanelTabStrip" class="right-panel-tab-strip" role="tablist">
+            <!-- Dynamic tabs inserted here: [icon file.js x] [+] -->
+        </div>
+        <!-- Right side actions: Terminal and Close panel -->
+        <div class="right-panel-header-actions">
+            <button type="button" class="right-panel-action-btn" id="rightPanelHeaderTermBtn" title="Interactive Terminal">
+                <i data-lucide="terminal"></i>
+            </button>
+            <button type="button" class="right-panel-action-btn" id="rightPanelCloseBtn" title="Close Panel (Ctrl+.)">
+                <i data-lucide="panel-right-close"></i>
+            </button>
+        </div>
+    </div>
 
+    <div class="right-panel-body" id="rightPanelBody">
+        <!-- 1. Launcher / Empty View (Visible when no file/tab is open, or on New Tab) -->
+        <div id="rightPanelLauncherView" class="right-panel-launcher-view">
+            <!-- Search & URL Pill Row with More Options Button -->
+            <div class="launcher-search-row">
+                <div class="launcher-search-pill" id="launcherSearchPill">
+                    <i data-lucide="search" class="launcher-search-icon"></i>
+                    <input type="text" id="launcherSearchInput" class="launcher-search-input" placeholder="Search or enter a URL" autocomplete="off" spellcheck="false" />
+                    <button type="button" id="launcherSearchClear" class="launcher-search-clear" style="display: none;" title="Clear">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
+                <button type="button" class="launcher-more-btn" id="launcherMoreBtn" title="More options">
+                    <i data-lucide="more-vertical"></i>
+                </button>
+            </div>
+            <!-- Autocomplete & Directory Explorer Results (Directly below searchbox, inline, no floating bubble) -->
+            <div id="launcherSearchResults" class="launcher-search-results" style="display: none;"></div>
+
+            <!-- Primary Navigation Menu List (Clean Vertical List matching reference) -->
+            <div class="launcher-menu-list">
+                <div class="launcher-menu-item" id="launcherItemReview" role="button" tabindex="0">
+                    <div class="launcher-item-left">
+                        <i data-lucide="file-diff"></i>
+                        <span>Review</span>
+                    </div>
+                    <span id="launcherReviewBadge" class="launcher-item-badge" style="display: none;">0</span>
+                </div>
+                <div class="launcher-menu-item" id="launcherItemOpenFile" role="button" tabindex="0">
+                    <div class="launcher-item-left">
+                        <i data-lucide="file"></i>
+                        <span>Open File</span>
+                    </div>
+                </div>
+                <div class="launcher-menu-item" id="launcherItemTerminal" role="button" tabindex="0">
+                    <div class="launcher-item-left">
+                        <i data-lucide="square-terminal"></i>
+                        <span>Terminal</span>
+                    </div>
+                </div>
+                <div class="launcher-menu-item" id="launcherItemBrowser" role="button" tabindex="0">
+                    <div class="launcher-item-left">
+                        <i data-lucide="globe"></i>
+                        <span>Browser</span>
+                    </div>
+                </div>
+                <div class="launcher-menu-item" id="launcherItemExtensions" role="button" tabindex="0">
+                    <div class="launcher-item-left">
+                        <i data-lucide="puzzle"></i>
+                        <span>Extensions</span>
+                    </div>
+                    <i data-lucide="chevron-right" class="launcher-item-chevron"></i>
+                </div>
+            </div>
+
+            <!-- Background Tasks Section -->
+            <div class="launcher-section launcher-tasks-section">
+                <div class="launcher-section-header">
+                    <span class="launcher-section-title">Background Tasks</span>
+                    <span id="launcherTasksCountBadge" class="launcher-count-pill" style="display: none;">0</span>
+                </div>
+                <div id="launcherTasksList" class="launcher-tasks-list">
+                    <div class="launcher-tasks-empty">No active background tasks.</div>
+                </div>
+                <button type="button" id="launcherTasksSeeAllBtn" class="launcher-see-all-btn" style="display: none;">See all</button>
+            </div>
+        </div>
+
+        <!-- 2. Active Tab Content Containers -->
+        <div id="rightPanelTabContent" class="right-panel-tab-content" style="display: none;">
+            <!-- File / Diff Viewer Mount -->
+            <div id="rightPanelViewerMount" class="right-panel-viewer-mount"></div>
+            <!-- Fused Terminal Mount -->
+            <div id="rightPanelTerminalMount" class="right-panel-terminal-mount" style="display: none;">
+                <div id="fusedTerminalContainer" class="fused-terminal-container"></div>
+            </div>
+            <!-- Embedded Web Browser Mount -->
+            <div id="rightPanelBrowserMount" class="right-panel-browser-mount" style="display: none;">
+                <div class="browser-omnibox-bar">
+                    <button type="button" id="browserBackBtn" class="browser-nav-btn" title="Back"><i data-lucide="arrow-left"></i></button>
+                    <button type="button" id="browserReloadBtn" class="browser-nav-btn" title="Reload"><i data-lucide="rotate-cw"></i></button>
+                    <input type="text" id="browserUrlInput" class="browser-url-input" spellcheck="false" />
+                    <button type="button" id="browserInspectBtn" class="browser-nav-btn" title="Inspect & Select Element (Jetski Inspector)"><i data-lucide="mouse-pointer-click"></i></button>
+                    <button type="button" id="browserOpenExternalBtn" class="browser-nav-btn" title="Open in new window"><i data-lucide="external-link"></i></button>
+                </div>
+                <iframe id="rightPanelBrowserFrame" class="browser-iframe" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>
+            </div>
+        </div>
+    </div>
+</aside>
+
+<!-- ================= ATTACHMENT BOTTOM SHEET DRAWER ================= -->
+<div id="attachBackdrop" class="attach-backdrop" style="display: none;"></div>
+<div id="attachSheet" class="attach-sheet" aria-hidden="true">
+    <div class="sheet-handle-bar">
+        <div class="sheet-drag-handle"></div>
+    </div>
+    <div class="sheet-header">
+        <span>Add to conversation</span>
+        <button id="attachSheetClose" type="button" class="icon-btn" aria-label="Close sheet">
+            <i data-lucide="x"></i>
+        </button>
+    </div>
+    <div class="sheet-actions-grid">
+        <button id="pickImageBtn" type="button" class="sheet-action-card">
+            <div class="sheet-action-icon image-icon-bg">
+                <i data-lucide="image"></i>
+            </div>
+            <div class="sheet-action-text">
+                <span class="sheet-action-title">Image</span>
+                <span class="sheet-action-desc">Upload photos & screenshots</span>
+            </div>
+        </button>
+        <button id="pickDocBtn" type="button" class="sheet-action-card">
+            <div class="sheet-action-icon doc-icon-bg">
+                <i data-lucide="file-text"></i>
+            </div>
+            <div class="sheet-action-text">
+                <span class="sheet-action-title">Documents</span>
+                <span class="sheet-action-desc">PDF, TXT, code & data</span>
+            </div>
+        </button>
+        <button id="pickSkillsBtn" type="button" class="sheet-action-card">
+            <div class="sheet-action-icon" style="background: rgba(255, 255, 255, 0.06); color: var(--text-primary);">
+                <i data-lucide="sparkles"></i>
+            </div>
+            <div class="sheet-action-text">
+                <span class="sheet-action-title">Skills</span>
+                <span class="sheet-action-desc">Directives from ~/.agents/skills</span>
+            </div>
+        </button>
+        <button id="pickElementBtn" type="button" class="sheet-action-card">
+            <div class="sheet-action-icon element-icon-bg">
+                <i data-lucide="mouse-pointer-click"></i>
+            </div>
+            <div class="sheet-action-text">
+                <span class="sheet-action-title">Element</span>
+                <span class="sheet-action-desc">Inspect & select UI element</span>
+            </div>
+        </button>
+    </div>
+    <input type="file" id="imageInput" accept="image/*" multiple style="display: none;">
+    <input type="file" id="docInput" accept=".pdf,.txt,.md,.json,.csv,.py,.js,.html,.css,.yaml,.yml,.xml,.sh,.ts,.jsx,.tsx,.sql,.c,.cpp,.h,.doc,.docx" multiple style="display: none;">
+</div>
+
+<!-- ================= RIGHT CLICK CONTEXT MENU (MESSAGE / IN-CHAT) ================= -->
+<div id="msgContextMenu" class="context-menu" style="display: none;">
+    <button type="button" class="context-menu-item" id="ctxEditBtn">
+        <i data-lucide="pencil"></i>
+        <span>Edit message</span>
+    </button>
+    <button type="button" class="context-menu-item" id="ctxCopyBtn">
+        <i data-lucide="copy"></i>
+        <span>Copy</span>
+    </button>
+    <button type="button" class="context-menu-item" id="ctxRegenerateBtn">
+        <i data-lucide="rotate-cw"></i>
+        <span>Regenerate</span>
+    </button>
+    <div class="context-menu-divider"></div>
+    <button type="button" class="context-menu-item" id="ctxBranchBtn">
+        <i data-lucide="git-branch"></i>
+        <span>Branch from here</span>
+    </button>
+    <button type="button" class="context-menu-item" id="ctxExportBtn">
+        <i data-lucide="download"></i>
+        <span>Export chat</span>
+    </button>
+    <div class="context-menu-divider"></div>
+    <button type="button" class="context-menu-item danger" id="ctxDeleteBtn">
+        <i data-lucide="trash-2"></i>
+        <span>Delete</span>
+    </button>
+</div>
+
+<!-- ================= RIGHT CLICK CONTEXT MENU (SIDEBAR CHAT ITEM) ================= -->
+<div id="chatItemContextMenu" class="context-menu" style="display: none;">
+    <button type="button" class="context-menu-item" id="chatCtxEditHistoryBtn">
+        <i data-lucide="history"></i>
+        <span>Edit History</span>
+    </button>
+    <button type="button" class="context-menu-item" id="chatCtxBranchBtn">
+        <i data-lucide="git-branch"></i>
+        <span>Branch</span>
+    </button>
+    <button type="button" class="context-menu-item" id="chatCtxExportBtn">
+        <i data-lucide="download"></i>
+        <span>Export</span>
+    </button>
+    <div class="context-menu-divider"></div>
+    <button type="button" class="context-menu-item danger" id="chatCtxDeleteBtn">
+        <i data-lucide="trash-2"></i>
+        <span>Delete</span>
+    </button>
+</div>
+
+<!-- ================= MOBILE MESSAGE ACTIONS (EDIT, COPY & RETRY) ================= -->
+<div id="mobileMsgActions" class="mobile-msg-actions" style="display: none;">
+    <button type="button" class="mobile-action-btn" id="mobileEditBtn" title="Edit message" aria-label="Edit message">
+        <i data-lucide="pencil"></i>
+    </button>
+    <button type="button" class="mobile-action-btn" id="mobileCopyBtn" title="Copy" aria-label="Copy">
+        <i data-lucide="copy"></i>
+    </button>
+    <button type="button" class="mobile-action-btn" id="mobileRetryBtn" title="Regenerate" aria-label="Regenerate">
+        <i data-lucide="rotate-cw"></i>
+    </button>
+</div>
+
+<!-- ================= ERROR RECOVERY POPUP (SLIDE FROM RIGHT ON FAILED REQUEST) ================= -->
+<div id="errorRecoveryPopup" class="error-recovery-popup" aria-live="polite">
+    <div class="recovery-popup-header">
+        <div class="recovery-popup-title-group">
+            <i data-lucide="alert-circle" class="recovery-alert-icon"></i>
+            <span class="recovery-popup-title">Request could not be succeeded</span>
+        </div>
+        <button id="errorRecoveryClose" type="button" class="recovery-close-btn" aria-label="Dismiss notification">
+            <i data-lucide="x"></i>
+        </button>
+    </div>
+    <div id="errorRecoveryMsg" class="recovery-popup-body">
+        Continue from here with another model?
+    </div>
+    <div class="recovery-popup-actions">
+        <button id="errorRecoveryCancel" type="button" class="recovery-btn recovery-btn-cancel">
+            Cancel
+        </button>
+        <button id="errorRecoveryContinue" type="button" class="recovery-btn recovery-btn-continue">
+            Continue
+        </button>
+    </div>
+</div>
+<!-- ================= CHAT ITEM CONTEXT MENU (POPUP FOR ...) ================= -->
+<div id="chatItemMenu" class="context-menu chat-item-popover" style="display: none;">
+    <button type="button" class="context-menu-item" id="chatEditHistoryBtn">
+        <i data-lucide="history"></i>
+        <span>Edit History</span>
+    </button>
+    <button type="button" class="context-menu-item" id="chatRenameBtn">
+        <i data-lucide="pencil"></i>
+        <span>Rename</span>
+    </button>
+    <div class="context-menu-divider"></div>
+    <button type="button" class="context-menu-item danger" id="chatDeleteBtn">
+        <i data-lucide="trash-2"></i>
+        <span>Delete</span>
+    </button>
+</div>
+
+<!-- ================= PROJECT ITEM CONTEXT MENU ================= -->
+<div id="projectItemMenu" class="context-menu chat-item-popover" style="display: none;">
+    <button type="button" class="context-menu-item" id="projectCopyPathBtn">
+        <i data-lucide="copy"></i>
+        <span>Copy Path</span>
+    </button>
+    <button type="button" class="context-menu-item" id="projectNewChatMenuBtn">
+        <i data-lucide="plus"></i>
+        <span>New Chat</span>
+    </button>
+    <div class="context-menu-divider"></div>
+    <button type="button" class="context-menu-item danger" id="projectRemoveBtn">
+        <i data-lucide="trash-2"></i>
+        <span>Remove Project</span>
+    </button>
+</div>
+
+<!-- ================= ADD PROJECT DIRECTORY MODAL ================= -->
+<div id="projectModalBackdrop" class="project-modal-backdrop" style="display: none;"></div>
+<div id="projectModal" class="project-modal" role="dialog" aria-modal="true" aria-labelledby="projectModalTitle" style="display: none;">
+    <div class="project-modal-header">
+        <div class="project-modal-title-group">
+            <i data-lucide="folder-plus"></i>
+            <h2 id="projectModalTitle" class="project-modal-title">Open Project Directory</h2>
+        </div>
+        <button id="projectModalCloseBtn" class="project-modal-close" type="button" aria-label="Close dialog">
+            <i data-lucide="x"></i>
+        </button>
+    </div>
+    <div class="project-modal-body">
+        <label class="project-input-label" for="projectPathInput">Directory Path</label>
+        <div class="project-input-wrap">
+            <i data-lucide="folder" class="project-input-icon"></i>
+            <input type="text" id="projectPathInput" class="project-input" placeholder="/home/username/projects/my-app" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="projectPathStatus" class="project-path-status"></div>
+
+        <div class="project-suggestions-label">Quick Suggestions</div>
+        <div id="projectSuggestionsList" class="project-suggestions-list">
+            <!-- populated dynamically from /api/fs/validate-dir suggestions -->
+        </div>
+
+        <label class="project-input-label" for="projectNameInput">Project Name (Optional)</label>
+        <div class="project-input-wrap">
+            <i data-lucide="tag" class="project-input-icon"></i>
+            <input type="text" id="projectNameInput" class="project-input" placeholder="e.g. My Website" autocomplete="off" spellcheck="false">
+        </div>
+    </div>
+    <div class="project-modal-footer">
+        <button id="projectModalCancelBtn" type="button" class="project-btn-secondary">Cancel</button>
+        <button id="projectModalConfirmBtn" type="button" class="project-btn-primary" disabled>Add Project</button>
+    </div>
+</div>
+
+
+
+<!-- ================= MODEL PICKER MODAL / DROPDOWN ================= -->
+<div id="modelPickerBackdrop" class="model-picker-backdrop"></div>
+<div id="modelPickerDropdown" class="model-picker-dropdown" role="dialog" aria-label="Select AI Model">
+    <div class="model-picker-header">
+        <div class="model-picker-search">
+            <i data-lucide="search" class="model-search-icon"></i>
+            <input type="text" id="modelSearchInput" class="model-search-input" placeholder="Search models…" autocomplete="off" spellcheck="false" aria-label="Search models">
+            <button id="modelSearchClear" class="model-search-clear" type="button" aria-label="Clear search" style="display: none;">
+                <i data-lucide="x"></i>
+            </button>
+        </div>
+    </div>
+    <div id="modelPickerList" class="model-picker-list" role="listbox"></div>
+</div>
+
+<!-- Isolated Icon Initializer (Protects against any downstream script failures) -->
 <script>
-"use strict";
-const $ = s => document.querySelector(s);
-const msgCol = $("#msgCol"), messagesEl = $("#messages"), inputEl = $("#input");
-const sendBtn = $("#sendBtn"), stopBtn = $("#stopBtn"), statusEl = $("#status");
-
-function newSessionId() {
-  return "web-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-}
-function loadStoredId() {
-  try { return localStorage.getItem("saki.sessionId"); } catch (e) { return null; }
-}
-function storeId(id) {
-  try { localStorage.setItem("saki.sessionId", id); } catch (e) {}
-}
-let currentSessionId = loadStoredId() || newSessionId();
-storeId(currentSessionId);
-// True once the current id exists on the server (loaded or saved by a turn).
-let savedSession = false;
-
-let running = false;
-let abortCtl = null;
-// Live-stream rendering state (reset per turn).
-let streamBubble = null;   // assistant bubble element receiving deltas
-let streamText = "";
-let reasoningDetails = null;
-let reasoningPre = null;
-let openToolCards = [];    // {name, el, argsPre, outPre, resultPre, done}
-
-function escapeHtml(s) {
-  return String(s == null ? "" : s)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
-function fmtNum(n) {
-  if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
-  if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
-  return String(n);
-}
-function fmtTime(iso) {
-  const d = new Date(iso);
-  if (isNaN(d)) return "";
-  const now = new Date();
-  if (d.toDateString() === now.toDateString())
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return d.toLocaleDateString([], { month: "short", day: "numeric" });
-}
-function fmtTimeFull(iso) {
-  const d = new Date(iso);
-  if (isNaN(d)) return "";
-  const now = new Date();
-  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  return d.toDateString() === now.toDateString()
-    ? t
-    : d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + t;
-}
-function prettyArgs(a) {
-  if (a == null) return "";
-  if (typeof a === "string") {
-    try { return JSON.stringify(JSON.parse(a), null, 2); } catch (e) { return a; }
-  }
-  try { return JSON.stringify(a, null, 2); } catch (e) { return String(a); }
-}
-
-// Minimal markdown -> HTML. Input is escaped first, so all generated
-// markup here is ours; code spans/blocks are stashed as placeholders
-// before inline transforms run.
-function mdToHtml(src) {
-  if (!src) return "";
-  let esc = escapeHtml(src);
-  const blocks = [];
-  const stash = html => "\u0001" + (blocks.push(html) - 1) + "\u0002";
-  esc = esc.replace(/```[^\n]*\n?([\s\S]*?)(```|$)/g,
-    (m, code) => stash('<pre class="code"><code>' + code.replace(/\n$/, "") + "</code></pre>"));
-  esc = esc.replace(/`([^`\n]+)`/g, (m, code) => stash("<code>" + code + "</code>"));
-  esc = esc.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  esc = esc.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  esc = esc.replace(/(^|[^\w*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-
-  const lines = esc.split("\n");
-  let out = "", para = [], inList = false;
-  const flushPara = () => { if (para.length) { out += "<p>" + para.join("<br>") + "</p>"; para = []; } };
-  const closeList = () => { if (inList) { out += "</ul>"; inList = false; } };
-  for (const line of lines) {
-    const t = line.trim();
-    if (t === "") { flushPara(); closeList(); continue; }
-    const ph = t.match(/^\u0001(\d+)\u0002$/);
-    if (ph && blocks[+ph[1]].startsWith("<pre")) { flushPara(); closeList(); out += t; continue; }
-    const h = t.match(/^(#{1,6})\s+(.*)$/);
-    if (h) { flushPara(); closeList(); const lvl = Math.min(h[1].length + 2, 6); out += "<h" + lvl + ">" + h[2] + "</h" + lvl + ">"; continue; }
-    if (/^&gt;\s?/.test(t)) { flushPara(); closeList(); out += "<blockquote>" + t.replace(/^&gt;\s?/, "") + "</blockquote>"; continue; }
-    const li = t.match(/^(?:[-*]\s+|\d+\.\s+)(.*)$/);
-    if (li) {
-      flushPara();
-      if (!inList) { out += "<ul>"; inList = true; }
-      out += "<li>" + li[1] + "</li>";
-      continue;
-    }
-    closeList();
-    para.push(line);
-  }
-  flushPara(); closeList();
-  return out.replace(/\u0001(\d+)\u0002/g, (m, i) => blocks[+i] || "");
-}
-
-function nearBottom() {
-  return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 140;
-}
-function scrollDown() { messagesEl.scrollTop = messagesEl.scrollHeight; }
-function maybeScroll(wasNear) { if (wasNear) scrollDown(); }
-
-function setStatus(text, isErr) {
-  statusEl.innerHTML = text ? (isErr ? '<span class="err"></span>' : "") : "";
-  if (text) {
-    if (isErr) statusEl.firstChild.textContent = text;
-    else statusEl.textContent = text;
-  }
-}
-function showBanner(text) {
-  const b = $("#banner");
-  if (text) { b.textContent = text; b.classList.add("show"); }
-  else { b.textContent = ""; b.classList.remove("show"); }
-}
-function clearEmpty() { const e = $("#emptyState"); if (e) e.remove(); }
-function attachCopy(bubble, rawText) {
-  if (!bubble || bubble.dataset.copy) return;
-  bubble.dataset.copy = "1";
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "copy-btn";
-  btn.textContent = "Copy";
-  btn.title = "Copy message";
-  btn.addEventListener("click", async () => {
-    const done = () => { btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy", 1200); };
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(rawText);
-      else {
-        const ta = document.createElement("textarea");
-        ta.value = rawText;
-        ta.style.position = "fixed"; ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-      }
-      done();
-    } catch (e) { btn.textContent = "Copy failed"; setTimeout(() => btn.textContent = "Copy", 1200); }
-  });
-  bubble.appendChild(btn);
-}
-
-// ---- stats (top + bottom bars) ----
-function setStatText(id, text) {
-  const el = document.getElementById(id);
-  if (el) el.textContent = text;
-}
-function setSid() {
-  const el = $("#statSid");
-  el.textContent = currentSessionId;
-  el.title = currentSessionId;
-}
-function setUsage(usage) {
-  const txt = $("#statCtxText"), fill = $("#statCtxFill");
-  if (!usage || !usage.limit) { txt.textContent = "—"; fill.style.width = "0%"; fill.className = "fill"; return; }
-  const pct = Math.round((usage.ratio || 0) * 100);
-  txt.textContent = pct + "% · " + fmtNum(usage.used || 0) + "/" + fmtNum(usage.limit);
-  fill.style.width = Math.min(pct, 100) + "%";
-  fill.className = "fill" + (pct >= 85 ? " hot" : "");
-}
-function updateStatsFromSession(sess) {
-  if (!sess) return;
-  setStatText("statUpdated", sess.updated_at ? fmtTimeFull(sess.updated_at) : "—");
-  setSid();
-}
-function resetStats() {
-  setStatText("statUpdated", "—");
-  setUsage(null);
-  setSid();
-}
-function updateToolsStat() {
-  const on = toolsCache.filter(t => t.enabled).length;
-  setStatText("statToolsOn", toolsCache.length ? on + "/" + toolsCache.length + " on" : "—");
-}
-
-function addUserBubble(text) {
-  clearEmpty();
-  const was = nearBottom();
-  const d = document.createElement("div");
-  d.className = "msg user";
-  d.textContent = text;
-  msgCol.appendChild(d);
-  maybeScroll(was);
-  return d;
-}
-function addNotice(text) {
-  clearEmpty();
-  const was = nearBottom();
-  const d = document.createElement("div");
-  d.className = "msg notice";
-  d.textContent = text;
-  msgCol.appendChild(d);
-  maybeScroll(was);
-  return d;
-}
-function addErrorBubble(text) {
-  clearEmpty();
-  const was = nearBottom();
-  const d = document.createElement("div");
-  d.className = "msg error";
-  d.textContent = text;
-  msgCol.appendChild(d);
-  maybeScroll(was);
-  return d;
-}
-function ensureStreamBubble() {
-  if (streamBubble) return streamBubble;
-  clearEmpty();
-  const d = document.createElement("div");
-  d.className = "msg assistant";
-  msgCol.appendChild(d);
-  streamBubble = d;
-  streamText = "";
-  return d;
-}
-function collapseReasoning() {
-  if (reasoningDetails) reasoningDetails.classList.remove("open");
-}
-function addReasoningBubble(text, append, openDefault) {
-  clearEmpty();
-  if (!reasoningDetails) {
-    const was = nearBottom();
-    reasoningDetails = document.createElement("div");
-    reasoningDetails.className = "reasoning";
-    const box = reasoningDetails;
-    const head = document.createElement("button");
-    head.type = "button";
-    head.className = "reasoning-head";
-    head.innerHTML = '<span>Reasoning</span><span class="chev">▾</span>';
-    head.addEventListener("click", () => box.classList.toggle("open"));
-    const body = document.createElement("div");
-    body.className = "box-body";
-    const inner = document.createElement("div");
-    inner.className = "box-inner";
-    reasoningPre = document.createElement("pre");
-    inner.appendChild(reasoningPre);
-    body.appendChild(inner);
-    box.appendChild(head);
-    box.appendChild(body);
-    // Keep reasoning above the reply it belongs to (the full
-    // "reasoning" event can arrive after assistant deltas start).
-    if (streamBubble && streamBubble.parentNode === msgCol)
-      msgCol.insertBefore(box, streamBubble);
-    else
-      msgCol.appendChild(box);
-    maybeScroll(was);
-  }
-  if (openDefault !== false) reasoningDetails.classList.add("open");
-  reasoningPre.textContent = append ? reasoningPre.textContent + text : text;
-  return reasoningDetails;
-}
-function setToolStatus(rec, state) {
-  rec.state = state;
-  if (!rec.statusEl) return;
-  rec.statusEl.className = "tool-status " + state;
-  rec.statusEl.textContent = state === "running" ? "●" : state === "error" ? "!" : "✓";
-  rec.statusEl.title = state === "running" ? "running" : state === "error" ? "failed" : "done";
-}
-function addToolCard(name, args) {
-  clearEmpty();
-  const was = nearBottom();
-  const card = document.createElement("div");
-  card.className = "tool-card open";
-  const head = document.createElement("button");
-  head.type = "button";
-  head.className = "tool-head";
-  const nm = document.createElement("span");
-  nm.className = "tool-name";
-  nm.textContent = name || "tool";
-  const st = document.createElement("span");
-  st.className = "tool-status running";
-  const chev = document.createElement("span");
-  chev.className = "chev";
-  chev.textContent = "▾";
-  head.appendChild(nm);
-  head.appendChild(st);
-  head.appendChild(chev);
-  head.addEventListener("click", () => card.classList.toggle("open"));
-  card.appendChild(head);
-  const body = document.createElement("div");
-  body.className = "box-body";
-  const inner = document.createElement("div");
-  inner.className = "box-inner";
-  body.appendChild(inner);
-  card.appendChild(body);
-  const rec = { name: name || "", el: card, innerEl: inner, statusEl: st, outPre: null, resultPre: null, done: false, state: "running" };
-  const argText = prettyArgs(args);
-  if (argText) {
-    const tag = document.createElement("div"); tag.className = "tag"; tag.textContent = "args";
-    const pre = document.createElement("pre"); pre.className = "args"; pre.textContent = argText;
-    inner.appendChild(tag); inner.appendChild(pre);
-  }
-  msgCol.appendChild(card);
-  openToolCards.push(rec);
-  maybeScroll(was);
-  return rec;
-}
-function findToolCard(name) {
-  for (let i = openToolCards.length - 1; i >= 0; i--) {
-    const c = openToolCards[i];
-    if (!c.done && (!name || c.name === name)) return c;
-  }
-  return openToolCards.length ? openToolCards[openToolCards.length - 1] : null;
-}
-function appendToolOutput(name, chunk) {
-  let rec = findToolCard(name);
-  if (!rec) rec = addToolCard(name || "run_command", null);
-  const was = nearBottom();
-  rec.el.classList.add("open");
-  if (!rec.outPre) {
-    const tag = document.createElement("div"); tag.className = "tag"; tag.textContent = "output";
-    rec.outPre = document.createElement("pre");
-    rec.innerEl.appendChild(tag); rec.innerEl.appendChild(rec.outPre);
-  }
-  rec.outPre.textContent += chunk;
-  if (rec.outPre.scrollHeight - rec.outPre.scrollTop - rec.outPre.clientHeight < 60)
-    rec.outPre.scrollTop = rec.outPre.scrollHeight;
-  maybeScroll(was);
-}
-function finishToolCard(name, result) {
-  let rec = findToolCard(name);
-  if (!rec) rec = addToolCard(name || "tool", null);
-  const was = nearBottom();
-  const tag = document.createElement("div"); tag.className = "tag"; tag.textContent = "result";
-  rec.resultPre = document.createElement("pre");
-  rec.resultPre.textContent = result || "";
-  rec.innerEl.appendChild(tag); rec.innerEl.appendChild(rec.resultPre);
-  rec.done = true;
-  const failed = /^error[: ]/i.test((result || "").trim());
-  setToolStatus(rec, failed ? "error" : "done");
-  // Collapse finished calls (errors stay open); results stay one tap away
-  // instead of being dumped into the chat.
-  if (failed) rec.el.classList.add("open");
-  else rec.el.classList.remove("open");
-  maybeScroll(was);
-}
-function resetStreamState() {
-  streamBubble = null; streamText = "";
-  reasoningDetails = null; reasoningPre = null;
-  openToolCards = [];
-}
-
-// ---- API helpers ----
-async function apiJSON(path, opts) {
-  const res = await fetch(path, opts);
-  let data = null;
-  try { data = await res.json(); } catch (e) { /* non-json */ }
-  if (!res.ok) {
-    const msg = (data && data.error) || ("HTTP " + res.status);
-    throw new Error(msg);
-  }
-  return data;
-}
-function postJSON(path, body) {
-  return apiJSON(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
-
-async function checkHealth() {
-  const dot = $("#healthDot"), txt = $("#healthText");
-  try {
-    await apiJSON("/health");
-    dot.className = "dot ok"; txt.textContent = "connected";
-    showBanner("");
-    return true;
-  } catch (e) {
-    dot.className = "dot bad"; txt.textContent = "unreachable";
-    showBanner("Cannot reach the saki server. Start it with: saki serve --port 17890 --target .");
-    return false;
-  }
-}
-
-async function loadProvidersModels() {
-  const provSel = $("#providerSel"), modelSel = $("#modelSel");
-  try {
-    const [prov, models] = await Promise.all([apiJSON("/v1/providers"), apiJSON("/v1/models")]);
-    provSel.innerHTML = "";
-    (prov.providers || []).forEach(p => {
-      const o = document.createElement("option");
-      o.value = p.name; o.textContent = p.name;
-      if (p.name === prov.active_provider) o.selected = true;
-      provSel.appendChild(o);
-    });
-    fillModels(models);
-  } catch (e) { /* health banner already explains */ }
-}
-function fillModels(models) {
-  const modelSel = $("#modelSel");
-  const activeProvider = $("#providerSel").value || models.active_provider || "";
-  let list = (models.models && models.models[activeProvider]) || [];
-  if (models.active_model && !list.includes(models.active_model))
-    list = [models.active_model].concat(list);
-  modelSel.innerHTML = "";
-  list.forEach(m => {
-    const o = document.createElement("option");
-    o.value = m; o.textContent = m;
-    if (m === models.active_model) o.selected = true;
-    modelSel.appendChild(o);
-  });
-  if (!list.length) {
-    const o = document.createElement("option");
-    o.value = ""; o.textContent = "(no models configured)";
-    modelSel.appendChild(o);
-  }
-  if (models.active_model) modelSel.value = models.active_model;
-}
-async function refreshModels() {
-  try { fillModels(await apiJSON("/v1/models")); } catch (e) {}
-}
-
-$("#providerSel").addEventListener("change", async (e) => {
-  const name = e.target.value;
-  if (!name || running) return;
-  setStatus("Switching provider to " + name + "…");
-  try {
-    const r = await postJSON("/v1/providers/switch", { name: name });
-    setStatus("Provider: " + (r.active_provider || name) + " · model: " + (r.active_model || "—"));
-    await refreshModels();
-  } catch (err) {
-    setStatus("Provider switch failed: " + err.message, true);
-    await loadProvidersModels();
-  }
-});
-$("#modelSel").addEventListener("change", async (e) => {
-  const model = e.target.value;
-  if (!model || running) return;
-  setStatus("Switching model to " + model + "…");
-  try {
-    await postJSON("/v1/models", { model: model });
-    setStatus("Model: " + model);
-  } catch (err) {
-    setStatus("Model switch failed: " + err.message, true);
-    await refreshModels();
-  }
-});
-
-// ---- sidebar: targets ----
-async function loadTargets() {
-  const el = $("#targetsList");
-  try {
-    const r = await apiJSON("/v1/targets");
-    const list = r.targets || [];
-    el.innerHTML = "";
-    if (!list.length) { el.innerHTML = '<div class="side-empty">none attached</div>'; return; }
-    list.forEach(t => {
-      const d = document.createElement("div");
-      d.className = "target-row";
-      const n = document.createElement("span"); n.className = "tool-name"; n.textContent = t.name;
-      const m = document.createElement("span"); m.className = "target-meta";
-      m.textContent = (t.kind || "") + " · " + t.tools + " tools";
-      d.appendChild(n); d.appendChild(m);
-      el.appendChild(d);
-    });
-  } catch (e) {
-    el.innerHTML = '<div class="side-empty">unavailable</div>';
-  }
-}
-
-// ---- sidebar: tools (enable/disable) ----
-let toolsCache = [], toolsDisabled = {};
-async function loadTools() {
-  try {
-    const r = await apiJSON("/v1/tools");
-    toolsCache = r.tools || [];
-    toolsDisabled = r.disabled || {};
-    renderTools();
-    updateToolsStat();
-  } catch (e) {
-    $("#toolsList").innerHTML = '<div class="side-empty">unavailable</div>';
-  }
-}
-function renderTools() {
-  const el = $("#toolsList");
-  el.innerHTML = "";
-  if (!toolsCache.length) { el.innerHTML = '<div class="side-empty">no tools</div>'; return; }
-  toolsCache.forEach(t => {
-    const row = document.createElement("label");
-    row.className = "tool-row";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = !!t.enabled;
-    cb.addEventListener("change", () => toggleTool(t.name, cb.checked, cb));
-    const nm = document.createElement("span");
-    nm.className = "tool-name";
-    nm.textContent = t.name;
-    nm.title = t.description || "";
-    row.appendChild(cb); row.appendChild(nm);
-    el.appendChild(row);
-  });
-}
-async function toggleTool(name, enabled, cb) {
-  const disabled = Object.assign({}, toolsDisabled);
-  if (enabled) delete disabled[name]; else disabled[name] = true;
-  cb.disabled = true;
-  try {
-    const r = await postJSON("/v1/tools", { disabled: disabled });
-    toolsDisabled = r.disabled || disabled;
-    toolsCache = toolsCache.map(t => t.name === name ? Object.assign({}, t, { enabled: enabled }) : t);
-    renderTools();
-    updateToolsStat();
-    setStatus((enabled ? "Enabled " : "Disabled ") + name + ".");
-  } catch (e) {
-    setStatus("Tool toggle failed: " + e.message, true);
-    loadTools();
-  }
-}
-async function loadSkillsCount() {
-  try {
-    const r = await apiJSON("/v1/skills");
-    const list = r.skills || [];
-    setStatText("statSkills", String(list.length));
-    const names = list.map(s => typeof s === "string" ? s : (s.name || s.Name || s.id || "")).filter(Boolean);
-    if (names.length) $("#statSkills").title = names.join(", ");
-  } catch (e) {
-    setStatText("statSkills", "—");
-  }
-}
-
-// ---- sidebar: sessions (list, filter, open, delete) ----
-let sessionsCache = [];
-async function loadSessions() {
-  try {
-    const r = await apiJSON("/v1/sessions");
-    sessionsCache = (r.sessions || []).slice().sort((a, b) =>
-      String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
-  } catch (e) {
-    sessionsCache = [];
-  }
-  renderSessions();
-}
-function renderSessions() {
-  const listEl = $("#sessionList");
-  const q = ($("#sessionSearch").value || "").trim().toLowerCase();
-  const filtered = q
-    ? sessionsCache.filter(s => ((s.name || "") + " " + s.id + " " + (s.model || "") + " " + (s.provider || "")).toLowerCase().includes(q))
-    : sessionsCache;
-  listEl.innerHTML = "";
-  if (!filtered.length) {
-    const d = document.createElement("div");
-    d.className = "side-empty";
-    d.textContent = q ? "No sessions match." : "No saved sessions yet.";
-    listEl.appendChild(d);
-    return;
-  }
-  filtered.forEach(s => {
-    const item = document.createElement("div");
-    item.className = "session-item" + (s.id === currentSessionId ? " active" : "");
-    item.setAttribute("role", "button");
-    item.setAttribute("tabindex", "0");
-    const grow = document.createElement("div");
-    grow.className = "grow";
-    const name = document.createElement("span"); name.className = "name";
-    name.textContent = s.name || s.id;
-    const meta = document.createElement("span"); meta.className = "meta";
-    meta.textContent = [s.model || s.provider || "", fmtTime(s.updated_at)].filter(Boolean).join(" · ");
-    grow.appendChild(name); grow.appendChild(meta);
-    const del = document.createElement("button");
-    del.className = "del";
-    del.textContent = "×";
-    del.title = "Delete session";
-    del.setAttribute("aria-label", "Delete session");
-    del.addEventListener("click", (ev) => deleteSession(s.id, ev));
-    item.appendChild(grow); item.appendChild(del);
-    item.addEventListener("click", () => { openSession(s.id); closeSidebarMobile(); });
-    item.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openSession(s.id); closeSidebarMobile(); }
-    });
-    listEl.appendChild(item);
-  });
-}
-$("#sessionSearch").addEventListener("input", renderSessions);
-
-async function deleteSession(id, ev) {
-  if (ev) ev.stopPropagation();
-  if (running) return;
-  const s = sessionsCache.find(x => x.id === id);
-  const label = (s && s.name) || id;
-  if (!confirm('Delete session "' + label + '"?')) return;
-  try {
-    await apiJSON("/v1/sessions/" + encodeURIComponent(id), { method: "DELETE" });
-    if (id === currentSessionId) newChat();
-    else loadSessions();
-    setStatus("Session deleted.");
-  } catch (e) {
-    setStatus("Delete failed: " + e.message, true);
-  }
-}
-
-function renderHistory(messages) {
-  msgCol.innerHTML = "";
-  resetStreamState();
-  const visible = (messages || []).filter(m => m && m.role !== "system");
-  if (!visible.length) {
-    const e = document.createElement("div");
-    e.className = "empty"; e.id = "emptyState";
-    e.innerHTML = "No messages yet.<br>Type below to talk to the agent.";
-    msgCol.appendChild(e);
-    return;
-  }
-  for (const m of visible) {
-    if (m.role === "user") {
-      const c = m.content || "";
-      if (/^\s*<system[\s>]/.test(c)) { addNotice("system notification"); continue; }
-      if (c.trim()) addUserBubble(c);
-    } else if (m.role === "assistant") {
-      if (m.reasoning) {
-        addReasoningBubble(m.reasoning, false, false);
-        reasoningDetails = null; reasoningPre = null;
-      }
-      if (Array.isArray(m.tool_calls)) {
-        m.tool_calls.forEach(tc => addToolCard(tc.name, tc.arguments));
-      }
-      if (m.content && m.content.trim()) {
-        streamBubble = null; streamText = "";
-        const d = ensureStreamBubble();
-        d.innerHTML = mdToHtml(m.content);
-        attachCopy(d, m.content);
-        streamBubble = null; streamText = "";
-      }
-    } else if (m.role === "tool") {
-      finishToolCard(m.name, m.content || "");
-    }
-  }
-  // Tool calls with no recorded result (interrupted turn) read as done.
-  openToolCards.forEach(rec => {
-    if (!rec.done) { rec.done = true; setToolStatus(rec, "done"); rec.el.classList.remove("open"); }
-  });
-  scrollDown();
-}
-
-async function openSession(id) {
-  if (!id || running) return;
-  currentSessionId = id;
-  storeId(id);
-  try {
-    const r = await apiJSON("/v1/sessions/" + encodeURIComponent(id));
-    const sess = r.session || r;
-    savedSession = true;
-    setUsage(r.usage);
-    updateStatsFromSession(sess);
-    renderHistory(sess.messages);
-    loadSessions();
-  } catch (e) {
-    setStatus("Could not open session: " + e.message, true);
-  }
-}
-
-function newChat() {
-  if (running) return;
-  currentSessionId = newSessionId();
-  storeId(currentSessionId);
-  savedSession = false;
-  msgCol.innerHTML = "";
-  const e = document.createElement("div");
-  e.className = "empty"; e.id = "emptyState";
-  e.innerHTML = "No messages yet.<br>Type below to talk to the agent — it can read and edit files in the workspace, run commands, and use its tools.";
-  msgCol.appendChild(e);
-  resetStats();
-  setStatus("");
-  resetStreamState();
-  loadSessions();
-  inputEl.focus();
-}
-$("#newChatBtn").addEventListener("click", () => { newChat(); closeSidebarMobile(); });
-$("#newChatTop").addEventListener("click", newChat);
-
-// Mobile sidebar
-const sidebar = $("#sidebar"), scrim = $("#scrim");
-function closeSidebarMobile() { sidebar.classList.remove("open"); scrim.classList.remove("show"); }
-$("#menuBtn").addEventListener("click", () => {
-  sidebar.classList.toggle("open");
-  scrim.classList.toggle("show", sidebar.classList.contains("open"));
-});
-scrim.addEventListener("click", closeSidebarMobile);
-
-// Collapsible sidebar sections (Tools / Targets).
-for (const listId of ["toolsList", "targetsList"]) {
-  const list = document.getElementById(listId);
-  const head = list && list.previousElementSibling;
-  if (list && head && head.tagName === "H2") {
-    head.classList.add("collapsible");
-    head.addEventListener("click", () => {
-      list.classList.toggle("collapsed");
-      head.classList.toggle("closed");
-    });
-  }
-}
-
-$("#compactBtn").addEventListener("click", async () => {
-  if (running) return;
-  if (!currentSessionId) { setStatus("Open a session first.", true); return; }
-  setStatus("Compacting context…");
-  $("#compactBtn").disabled = true;
-  try {
-    const r = await postJSON("/v1/compact", { session_id: currentSessionId });
-    setUsage(r.usage);
-    if (r.compacted || r.did) {
-      addNotice("Context compacted" + (r.summary ? ": " + r.summary.slice(0, 200) : ""));
-      setStatus("Context compacted.");
-    } else {
-      setStatus("Nothing to compact yet.");
-    }
-    refreshSessionStats();
-  } catch (e) {
-    setStatus("Compact failed: " + e.message, true);
-  } finally {
-    $("#compactBtn").disabled = false;
-  }
-});
-async function refreshSessionStats() {
-  try {
-    const r = await apiJSON("/v1/sessions/" + encodeURIComponent(currentSessionId));
-    if (r.usage) setUsage(r.usage);
-    const sess = r.session || r;
-    if (sess) { savedSession = true; updateStatsFromSession(sess); }
-  } catch (e) { /* best effort */ }
-}
-
-// Export the current session as a markdown file.
-$("#exportBtn").addEventListener("click", exportSession);
-async function exportSession() {
-  if (running) return;
-  try {
-    const r = await apiJSON("/v1/sessions/" + encodeURIComponent(currentSessionId));
-    const s = r.session || r;
-    const msgs = (s.messages || []).filter(m => m && m.role !== "system");
-    if (!msgs.length) { setStatus("Nothing to export yet.", true); return; }
-    let out = "# " + (s.name || s.id) + "\n\n- session: `" + s.id + "`\n- updated: " +
-      (s.updated_at || "") + "\n- model: " + (s.provider || "") + " " + (s.model || "") + "\n";
-    for (const m of msgs) {
-      if (m.role === "user") {
-        if (/^\s*<system[\s>]/.test(m.content || "")) continue;
-        out += "\n## User\n\n" + (m.content || "") + "\n";
-      } else if (m.role === "assistant") {
-        out += "\n## Assistant\n\n";
-        if (m.reasoning) out += "> Reasoning: " + String(m.reasoning).replace(/\n/g, "\n> ") + "\n\n";
-        if (Array.isArray(m.tool_calls)) {
-          for (const tc of m.tool_calls) {
-            out += "**Tool call:** `" + tc.name + "`\n\n```json\n" + prettyArgs(tc.arguments) + "\n```\n\n";
-          }
+    (function() {
+        function renderEarly() {
+            if (typeof lucide !== "undefined" && typeof lucide.createIcons === "function") {
+                try { lucide.createIcons(); } catch(e) {}
+            }
         }
-        if (m.content) out += m.content + "\n";
-      } else if (m.role === "tool") {
-        out += "\n**Tool result** (`" + (m.name || "tool") + "`):\n\n```\n" + (m.content || "") + "\n```\n";
-      }
-    }
-    const blob = new Blob([out], { type: "text/markdown" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "saki-" + String(s.id).replace(/[^a-zA-Z0-9-_]+/g, "-") + ".md";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    setStatus("Exported session as markdown.");
-  } catch (e) {
-    setStatus("Export failed: " + e.message, true);
-  }
-}
-
-function handleEvent(ev) {
-  if (!ev || !ev.type) return;
-  const was = nearBottom();
-  switch (ev.type) {
-    case "assistant_delta": {
-      collapseReasoning();
-      const d = ensureStreamBubble();
-      streamText += ev.content || "";
-      d.innerHTML = mdToHtml(streamText);
-      maybeScroll(was);
-      break;
-    }
-    case "assistant": {
-      // Full turn content. If deltas already streamed this bubble,
-      // the full text replaces it (same content, no duplication).
-      collapseReasoning();
-      const d = streamBubble || ensureStreamBubble();
-      if (ev.content) { d.innerHTML = mdToHtml(ev.content); attachCopy(d, ev.content); }
-      streamBubble = null; streamText = "";
-      setStatus("");
-      maybeScroll(was);
-      break;
-    }
-    case "reasoning_delta":
-      addReasoningBubble(ev.content || "", true);
-      break;
-    case "reasoning":
-      if (ev.content) addReasoningBubble(ev.content, false);
-      break;
-    case "tool_batch":
-      streamBubble = null; streamText = "";
-      collapseReasoning();
-      break;
-    case "tool_call": {
-      streamBubble = null; streamText = "";
-      const tc = ev.tool_call || {};
-      collapseReasoning();
-      addToolCard(ev.tool_name || tc.name || "tool", tc.arguments);
-      break;
-    }
-    case "tool_output":
-      appendToolOutput(ev.tool_name || "run_command", ev.content || "");
-      break;
-    case "tool_result":
-      finishToolCard(ev.tool_name, ev.tool_result || "");
-      break;
-    case "tool_output_done":
-      break;
-    case "mode":
-      break;
-    case "retry":
-      setStatus((ev.content || "Retrying") + (ev.error ? " — " + ev.error : ""));
-      break;
-    case "error":
-      addErrorBubble(ev.error || ev.content || "Error");
-      setStatus(ev.error || ev.content || "Error", true);
-      break;
-    case "compaction":
-      addNotice("Context compacted" + (ev.content ? ": " + String(ev.content).slice(0, 200) : ""));
-      break;
-    case "compaction_delta":
-      setStatus("Compacting context…");
-      break;
-    case "task_done":
-      addNotice("Background task finished" + (ev.tool_result ? " (" + ev.tool_result + ")" : ""));
-      break;
-    case "done":
-      streamBubble = null; streamText = "";
-      setStatus("");
-      break;
-    default:
-      break;
-  }
-}
-
-function setRunning(on) {
-  running = on;
-  sendBtn.style.display = on ? "none" : "";
-  stopBtn.style.display = on ? "" : "none";
-  sendBtn.disabled = on;
-  $("#providerSel").disabled = on;
-  $("#modelSel").disabled = on;
-  $("#compactBtn").disabled = on;
-  $("#exportBtn").disabled = on;
-}
-
-async function sendMessage() {
-  const text = inputEl.value.trim();
-  if (!text || running) return;
-  if (!(await checkHealth())) return;
-  inputEl.value = "";
-  autosize();
-  addUserBubble(text);
-  setRunning(true);
-  setStatus("Thinking…");
-  resetStreamState();
-  abortCtl = new AbortController();
-  let sawDone = false;
-  try {
-    const res = await fetch("/v1/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Accept": "text/event-stream" },
-      body: JSON.stringify({ session_id: currentSessionId, message: text, stream: true }),
-      signal: abortCtl.signal,
-    });
-    if (!res.ok) {
-      let msg = "HTTP " + res.status;
-      try { const j = await res.json(); if (j && j.error) msg = j.error; } catch (e) {}
-      throw new Error(msg);
-    }
-    if (!res.body || !res.body.getReader) {
-      // Non-streaming fallback shape: {"reply": "..."}
-      const j = await res.json();
-      if (j && j.reply) handleEvent({ type: "assistant", content: j.reply });
-      sawDone = true;
-    } else {
-      sawDone = await consumeSSE(res.body);
-    }
-    if (!sawDone && abortCtl.signal.aborted) {
-      addNotice("Stopped.");
-    } else if (!sawDone) {
-      addErrorBubble("Stream ended without completion (server disconnected?)");
-    }
-  } catch (err) {
-    if (err && err.name === "AbortError") {
-      addNotice("Stopped.");
-      setStatus("");
-    } else {
-      addErrorBubble(err.message || String(err));
-      setStatus(err.message || String(err), true);
-    }
-  } finally {
-    streamBubble = null; streamText = "";
-    setRunning(false);
-    abortCtl = null;
-    await loadSessions();
-    await refreshSessionStats();
-    inputEl.focus();
-  }
-}
-
-async function consumeSSE(body) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "", sawDone = false;
-  const dispatch = (raw) => {
-    // Frames are "event: <type>\ndata: <json>" — find the data line
-    // rather than assuming the frame starts with it.
-    for (const l of raw.split("\n")) {
-      const line = l.trim();
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      try {
-        const ev = JSON.parse(data);
-        // "error" is also terminal: the agent emits it, then the
-        // handler closes the stream without a "done".
-        if (ev.type === "done" || ev.type === "error") sawDone = true;
-        handleEvent(ev);
-      } catch (e) { /* ignore malformed frames */ }
-    }
-  };
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (value) {
-      buffer += decoder.decode(value, { stream: !done });
-      let idx;
-      while ((idx = buffer.indexOf("\n\n")) >= 0) {
-        dispatch(buffer.slice(0, idx));
-        buffer = buffer.slice(idx + 2);
-      }
-    }
-    if (done) {
-      if (buffer.trim()) dispatch(buffer);
-      break;
-    }
-  }
-  return sawDone;
-}
-
-stopBtn.addEventListener("click", () => { if (abortCtl) abortCtl.abort(); });
-sendBtn.addEventListener("click", sendMessage);
-
-function autosize() {
-  inputEl.style.height = "auto";
-  const max = mobileMQ.matches ? 132 : 180;
-  inputEl.style.height = Math.min(inputEl.scrollHeight, max) + "px";
-}
-inputEl.addEventListener("input", autosize);
-inputEl.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    sendMessage();
-  }
-});
-inputEl.addEventListener("focus", () => {
-  if (mobileMQ.matches) setTimeout(scrollDown, 250);
-});
-
-// ---- responsive layout ----
-// One DOM for both sizes: on phones the same controls are relocated into
-// the drawer/composer instead of duplicated, so there is a single source
-// of truth (same ids, same listeners). Comment markers keep their
-// desktop positions so restoring is exact.
-const mobileMQ = window.matchMedia("(max-width: 760px)");
-const movable = [
-  { el: $("#providerField") },
-  { el: $("#exportBtn") },
-  { el: $("#compactBtn") },
-  { el: sendBtn },
-  { el: stopBtn },
-  { el: statusEl },
-  { el: $("#ctxStat") },
-];
-for (const m of movable) {
-  m.home = document.createComment("home");
-  m.el.parentNode.insertBefore(m.home, m.el);
-}
-function syncViewport() {
-  // Mobile browsers resize the visual viewport when the keyboard opens;
-  // pinning body height to it keeps the composer anchored above the keys.
-  if (!mobileMQ.matches || !window.visualViewport) {
-    document.documentElement.style.removeProperty("--vvh");
-    return;
-  }
-  document.documentElement.style.setProperty("--vvh", Math.round(window.visualViewport.height) + "px");
-}
-function applyLayout() {
-  const mobile = mobileMQ.matches;
-  const drawerActions = $("#drawerActions");
-  // Keep chat/input inside the rounded card and ctx/send below it (matches
-  // the sketch). Only secondary controls move into the drawer on phones.
-  if (mobile) {
-    drawerActions.appendChild($("#providerField"));
-    drawerActions.appendChild($("#exportBtn"));
-    drawerActions.appendChild($("#compactBtn"));
-    for (const m of movable) {
-      if (m.el.id === "providerField" || m.el.id === "exportBtn" || m.el.id === "compactBtn") continue;
-      m.home.parentNode.insertBefore(m.el, m.home);
-    }
-  } else {
-    for (const m of movable) m.home.parentNode.insertBefore(m.el, m.home);
-    closeSidebarMobile();
-  }
-  syncViewport();
-}
-if (window.visualViewport) {
-  window.visualViewport.addEventListener("resize", () => {
-    syncViewport();
-    if (nearBottom()) scrollDown();
-  });
-}
-window.addEventListener("resize", syncViewport);
-if (mobileMQ.addEventListener) mobileMQ.addEventListener("change", () => { applyLayout(); autosize(); });
-else if (mobileMQ.addListener) mobileMQ.addListener(() => { applyLayout(); autosize(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSidebarMobile(); });
-applyLayout();
-
-// Init
-(async function init() {
-  autosize();
-  setSid();
-  const healthy = await checkHealth();
-  await loadProvidersModels();
-  await Promise.all([loadTargets(), loadTools(), loadSkillsCount(), loadSessions()]);
-  try {
-    const r = await apiJSON("/v1/sessions/" + encodeURIComponent(currentSessionId));
-    const sess = r.session || r;
-    if (sess && (sess.messages || []).length > 1) {
-      savedSession = true;
-      setUsage(r.usage);
-      updateStatsFromSession(sess);
-      renderHistory(sess.messages);
-    } else {
-      if (r.usage) setUsage(r.usage);
-      if (sess) updateStatsFromSession(sess);
-      renderSessions();
-    }
-  } catch (e) {
-    // Fresh id not on the server yet: a brand-new chat is fine.
-    renderSessions();
-  }
-  if (healthy) inputEl.focus();
-})();
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", renderEarly);
+        } else {
+            renderEarly();
+        }
+    })();
 </script>
+<script type="module" src="./dist/src/utils/icons.js"></script>
+
+<!-- xterm.js & Addons for Real PTY Terminal -->
+<script src="/vendor/xterm/xterm.js"></script>
+<script src="/vendor/xterm/addon-fit.js"></script>
+<script src="/vendor/xterm/addon-web-links.js"></script>
+
+<!-- Bundled Application Entry Point (esbuild) -->
+<script type="module" src="./dist/src/main.js"></script>
 </body>
 </html>

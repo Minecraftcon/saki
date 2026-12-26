@@ -42,7 +42,7 @@ var commands = []slashCommand{
 	{name: "/reasoning", desc: "configure reasoning controls"},
 	{name: "/vision", desc: "toggle multimodal image support"},
 	{name: "/sessions", desc: "list and resume sessions"},
-	{name: "/compact", desc: "compact context (auto at 85% full)"},
+	{name: "/compact", desc: "compact context (auto at 93% full)"},
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
 	{name: "/skills", desc: "list loaded skills"},
@@ -1949,6 +1949,10 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 			for _, e := range res.registry.Models {
 				ap.modelRegistry[e.Model] = e
 			}
+			if ap.remoteSession == nil {
+				ap.usageLimit = 0
+				ap.usageKey = ""
+			}
 		}
 		if res.err != nil && res.modelsState == nil {
 			ap.appendTranscript(fmt.Sprintf("%sdaemon unreachable at %s: %v (using local cache)%s\n\n", dim, ap.opts.ServerURL, res.err, reset))
@@ -2015,6 +2019,9 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 		}
 		if res.selModel != "" {
 			ap.remoteActiveModel = res.selModel
+			ap.usageKey = ""
+			ap.usageLimit = 0
+			ap.remoteUsage = nil
 		}
 		if res.count > 0 {
 			ap.appendTranscript(fmt.Sprintf("%ssaved %d model(s); active -> %s%s\n\n", dim, res.count, res.selModel, reset))
@@ -2029,6 +2036,9 @@ func (ap *app) handleAsyncResult(res asyncResult) {
 		ap.activeProvName = res.selProvider
 		if res.selModel != "" {
 			ap.remoteActiveModel = res.selModel
+			ap.usageKey = ""
+			ap.usageLimit = 0
+			ap.remoteUsage = nil
 			ap.appendTranscript(fmt.Sprintf("%sprovider -> %s; model -> %s%s\n\n", dim, res.selProvider, res.selModel, reset))
 		} else {
 			ap.appendTranscript(fmt.Sprintf("%sprovider -> %s%s\n", dim, res.selProvider, reset))
@@ -3061,7 +3071,7 @@ func (ap *app) activateProvider(chosenProv string, contextTokens int) {
 			def = models[0]
 		}
 		if contextTokens > 0 {
-			ap.appendTranscript(fmt.Sprintf("%scontext -> %d tokens (auto-compaction at 85%%)%s\n", dim, contextTokens, reset))
+			ap.appendTranscript(fmt.Sprintf("%scontext -> %d tokens (auto-compaction at 93%%)%s\n", dim, contextTokens, reset))
 		}
 		go func() {
 			ctx, cancel := context.WithTimeout(ap.ctx, 30*time.Second)
@@ -3130,7 +3140,7 @@ func (ap *app) requestOutsideApproval(ctx context.Context, absPath string) targe
 // (or error / compact_noop) agent event, and agentDone resets running state.
 func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- error) {
 	if ap.running {
-		ap.appendTranscript(fmt.Sprintf("%scompaction unavailable while a run is active — auto-compaction triggers at 85%% of context%s\n\n", dim, reset))
+		ap.appendTranscript(fmt.Sprintf("%scompaction unavailable while a run is active — auto-compaction triggers at 93%% of context%s\n\n", dim, reset))
 		return
 	}
 	if ap.remote != nil {
@@ -3153,7 +3163,7 @@ func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- e
 			case err != nil:
 				agentEvents <- agentEvMsg{ev: agent.Event{Type: "error", Error: "compaction: " + err.Error()}}
 			case res != nil && !res.Did:
-				agentEvents <- agentEvMsg{ev: agent.Event{Type: "compact_noop", Content: fmt.Sprintf("nothing to compact yet — using ~%d of %d tokens (%.0f%%; auto-compaction at 85%%)", res.Usage.Used, res.Usage.Limit, res.Usage.Ratio*100)}}
+				agentEvents <- agentEvMsg{ev: agent.Event{Type: "compact_noop", Content: fmt.Sprintf("nothing to compact yet — using ~%d of %d tokens (%.0f%%; auto-compaction at 93%%)", res.Usage.Used, res.Usage.Limit, res.Usage.Ratio*100)}}
 			}
 			agentDone <- err
 		}()
@@ -3176,7 +3186,7 @@ func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- e
 			agentEvents <- agentEvMsg{ev: agent.Event{Type: "error", Error: "compaction: " + err.Error()}}
 		case !did:
 			used, limit, ratio := ap.opts.Agent.ContextUsage(sess)
-			agentEvents <- agentEvMsg{ev: agent.Event{Type: "compact_noop", Content: fmt.Sprintf("nothing to compact yet — using ~%d of %d tokens (%.0f%%; auto-compaction at 85%%)", used, limit, ratio*100)}}
+			agentEvents <- agentEvMsg{ev: agent.Event{Type: "compact_noop", Content: fmt.Sprintf("nothing to compact yet — using ~%d of %d tokens (%.0f%%; auto-compaction at 93%%)", used, limit, ratio*100)}}
 		}
 		agentDone <- err
 	}()
@@ -3693,6 +3703,22 @@ func (ap *app) liveTurnTokens() int {
 	return ap.liveTurnChars/4 + ap.liveTurnMsgs*4 + ap.liveTurnImgs*1000
 }
 
+func (ap *app) resolveActiveContextLimit() int {
+	model := ap.activeModelName()
+	if ap.modelRegistry != nil && model != "" {
+		if entry, ok := ap.modelRegistry[model]; ok && entry.ContextTokens > 0 {
+			return entry.ContextTokens
+		}
+	}
+	cfg, _ := config.LoadContextConfig()
+	provName := ""
+	if ap.opts.Agent != nil {
+		provName = ap.opts.Agent.ProviderName()
+	}
+	limit, _ := cfg.Resolve(provName, model)
+	return limit
+}
+
 // contextUsage returns (used, limit, ratio) for the status line:
 // used combines the active transcript baseline with live in-flight turn
 // tokens so the counter updates continuously during streaming and tool calls.
@@ -3714,13 +3740,17 @@ func (ap *app) contextUsage() (int, int, float64) {
 				ap.usageKey = key
 				ap.usageUsed = agent.EstimateTokens(sess.ActiveMessages())
 				if limit == 0 {
-					_, ap.usageLimit, _ = ap.opts.Agent.ContextUsage(sess)
+					ap.usageLimit = ap.resolveActiveContextLimit()
 				} else {
 					ap.usageLimit = limit
 				}
 			}
-		} else if ap.usageLimit == 0 {
-			_, ap.usageLimit, _ = ap.opts.Agent.ContextUsage(nil)
+		} else {
+			key := "remote-init|" + ap.activeModelName()
+			if ap.usageLimit == 0 || (strings.HasPrefix(ap.usageKey, "remote-init|") && ap.usageKey != key) {
+				ap.usageKey = key
+				ap.usageLimit = ap.resolveActiveContextLimit()
+			}
 		}
 		used := ap.usageUsed + live
 		ratio := 0.0

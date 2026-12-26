@@ -31,6 +31,12 @@ func New(a *agent.Agent) *Server {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /{$}", s.handleWebUI)
 	s.mux.HandleFunc("GET /webui", s.handleWebUI)
+	s.mux.HandleFunc("GET /saki-adapter.js", s.handleWebUI)
+	s.mux.HandleFunc("GET /dist/", s.handleWebUI)
+	s.mux.HandleFunc("GET /styles/", s.handleWebUI)
+	s.mux.HandleFunc("GET /src/", s.handleWebUI)
+	s.mux.HandleFunc("GET /vendor/", s.handleWebUI)
+	s.mux.HandleFunc("GET /scripts/", s.handleWebUI)
 	s.mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/targets", s.handleTargets)

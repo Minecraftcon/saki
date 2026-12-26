@@ -1,0 +1,181 @@
+/* =========================================================
+   COMMAND OUTPUT BLOCK (SCALED & ALIGNED AFTER PROGRESS LINE)
+   ========================================================= */
+.badge-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+    width: auto;
+    margin: 2px 0 4px 48px;
+    max-width: calc(100% - 48px);
+}
+
+.search-badge-item.open + .badge-collapse,
+.search-badge-item.is-streaming-tool + .badge-collapse {
+    grid-template-rows: 1fr;
+}
+
+.badge-collapse-inner {
+    min-height: 0;
+    overflow: hidden;
+}
+
+.command-output-box {
+    background: var(--bubble-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin: 2px 0 4px 0;
+    display: block;
+    max-width: 100%;
+}
+
+.command-output-box pre {
+    margin: 0;
+    padding: 6px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 220px;
+    overflow-y: auto;
+    border-radius: 7px;
+}
+
+.command-output-box pre::-webkit-scrollbar { width: 4px; height: 4px; }
+.command-output-box pre::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 8px; }
+
+.command-output-cmd {
+    color: var(--text-primary);
+    font-weight: 500;
+    position: relative;
+}
+
+.command-cmd-text {
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.cmd-toggle-row {
+    margin-top: 5px;
+    margin-bottom: 2px;
+}
+
+.cmd-compact-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-family: 'JetBrains Mono', ui-monospace, sans-serif;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    user-select: none;
+    line-height: 1.4;
+}
+
+.cmd-compact-toggle:hover {
+    color: var(--text-primary);
+    background: var(--hover-3);
+    border-color: var(--border-strong);
+}
+
+.cmd-compact-toggle:active {
+    transform: scale(0.97);
+}
+
+.cmd-toggle-lines {
+    color: var(--text-tertiary);
+    font-size: 9.5px;
+}
+
+.cmd-compact-toggle:hover .cmd-toggle-lines {
+    color: var(--text-secondary);
+}
+
+.command-output-sep {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 5px 0;
+}
+
+.command-output-res {
+    color: var(--text-secondary);
+}
+
+.command-output-res:empty::after {
+    content: "Running...";
+    color: var(--text-tertiary);
+    font-style: italic;
+}
+
+/* Terminal streaming cursor & running state for command output */
+.terminal-stream-cursor {
+    display: inline-block;
+    color: var(--accent-primary, #6366f1);
+    margin-left: 2px;
+    font-weight: 700;
+    line-height: 1;
+    vertical-align: baseline;
+    animation: termCursorBlink 0.9s steps(2, start) infinite;
+}
+
+@keyframes termCursorBlink {
+    to { visibility: hidden; }
+}
+
+.terminal-stream-cursor.settled {
+    opacity: 0.5;
+    animation: termCursorBlink 1.4s steps(2, start) infinite;
+}
+
+.terminal-stream-running {
+    color: var(--text-tertiary);
+    font-style: italic;
+}
+
+/* =========================================================
+   ANSI TERMINAL COLORS & TEXT STYLES
+   ========================================================= */
+
+/* Standard Foreground Colors (30-37) */
+.ansi-30 { color: #4b5563; }
+.ansi-31 { color: #f87171; }
+.ansi-32 { color: #34d399; }
+.ansi-33 { color: #fbbf24; }
+.ansi-34 { color: #60a5fa; }
+.ansi-35 { color: #e879f9; }
+.ansi-36 { color: #22d3ee; }
+.ansi-37 { color: #f3f4f6; }
+
+/* Bright Foreground Colors (90-97) */
+.ansi-90 { color: #9ca3af; }
+.ansi-91 { color: #fca5a5; }
+.ansi-92 { color: #6ee7b7; }
+.ansi-93 { color: #fde047; }
+.ansi-94 { color: #93c5fd; }
+.ansi-95 { color: #f0abfc; }
+.ansi-96 { color: #67e8f9; }
+.ansi-97 { color: #ffffff; }
+
+/* Standard Background Colors (40-47) */
+.ansi-bg-40 { background-color: #1f2937; }
+.ansi-bg-41 { background-color: rgba(239, 68, 68, 0.25); border-radius: 2px; }
+.ansi-bg-42 { background-color: rgba(16, 185, 129, 0.25); border-radius: 2px; }
+.ansi-bg-43 { background-color: rgba(245, 158, 11, 0.25); border-radius: 2px; }
+.ansi-bg-44 { background-color: rgba(59, 130, 246, 0.25); border-radius: 2px; }
+.ansi-bg-45 { background-color: rgba(217, 70, 239, 0.25); border-radius: 2px; }
+.ansi-bg-46 { background-color: rgba(6, 182, 212, 0.25); border-radius: 2px; }
+.ansi-bg-47 { background-color: rgba(243, 244, 246, 0.25); border-radius: 2px; }
+
+/* Text Style Modifiers */
+.ansi-bold { font-weight: 600; }
+.ansi-dim { opacity: 0.65; }
+.ansi-italic { font-style: italic; }
+.ansi-underline { text-decoration: underline; }
+

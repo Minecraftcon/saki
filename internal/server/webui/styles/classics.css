@@ -1,0 +1,594 @@
+/* =========================================================
+   CLASSICS UI STYLE (Clean, Crisp, Rectangular Aesthetics)
+   Active when [data-ui-style="classics"] or .ui-style-classics
+   ========================================================= */
+
+/* ── 1. Rectangular Chatbox & Composer Dock ── */
+[data-ui-style="classics"] .composer,
+[data-ui-style="classics"] .composer-dock,
+.ui-style-classics .composer,
+.ui-style-classics .composer-dock {
+    border-radius: 8px !important;
+    background: var(--input-bg, var(--surface, #ffffff)) !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--border) !important;
+    padding: 6px 10px !important;
+}
+
+[data-ui-style="classics"] .composer-toolbar,
+.ui-style-classics .composer-toolbar {
+    margin-top: 4px !important;
+}
+
+[data-ui-style="classics"] .composer-textarea,
+.ui-style-classics .composer-textarea {
+    min-height: 22px !important;
+    line-height: 22px !important;
+}
+
+[data-ui-style="classics"] .composer-top-resizer:hover::after,
+[data-ui-style="classics"] .composer-top-resizer.is-resizing::after,
+.ui-style-classics .composer-top-resizer:hover::after,
+.ui-style-classics .composer-top-resizer.is-resizing::after {
+    background: var(--border-strong, rgba(255, 255, 255, 0.4)) !important;
+}
+
+/* Start page composer dock */
+[data-ui-style="classics"] #appShell.is-start-page .composer-dock,
+.ui-style-classics #appShell.is-start-page .composer-dock {
+    border-radius: 8px !important;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border) !important;
+}
+
+/* Docked question prompt header inside rectangular composer */
+[data-ui-style="classics"] .docked-question-prompt,
+.ui-style-classics .docked-question-prompt {
+    border-radius: 8px 8px 0 0 !important;
+}
+
+/* ── 2. Rectangular Action Buttons Inside Composer ── */
+/* Attach (+) Button */
+[data-ui-style="classics"] .attach-btn,
+.ui-style-classics .attach-btn {
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 6px !important;
+}
+
+[data-ui-style="classics"] .attach-btn svg,
+.ui-style-classics .attach-btn svg {
+    width: 15px !important;
+    height: 15px !important;
+    stroke-width: 2.2 !important;
+}
+
+/* Chatbox Model Picker & Reasoning Buttons */
+[data-ui-style="classics"] .chatbox-model-btn,
+.ui-style-classics .chatbox-model-btn,
+[data-ui-style="classics"] .chatbox-reasoning-btn,
+.ui-style-classics .chatbox-reasoning-btn {
+    border-radius: 6px !important;
+    height: 28px !important;
+    padding: 0 10px !important;
+    font-size: 12px !important;
+}
+
+/* Send (Arrow) Button */
+[data-ui-style="classics"] .composer-send-btn,
+.ui-style-classics .composer-send-btn {
+    border-radius: 6px !important;
+}
+
+/* Header & Footer Cleanup (model picker is now inside chatbox) */
+[data-ui-style="classics"] header .header-center,
+.ui-style-classics header .header-center {
+    opacity: 0;
+    pointer-events: none;
+}
+
+[data-ui-style="classics"] #startPageFooter,
+.ui-style-classics #startPageFooter {
+    display: none !important;
+}
+
+/* Rectangular Model Picker Dropdown */
+[data-ui-style="classics"] .model-picker-dropdown,
+.ui-style-classics .model-picker-dropdown {
+    border-radius: 8px !important;
+}
+
+[data-ui-style="classics"] .model-group-header,
+.ui-style-classics .model-group-header,
+[data-ui-style="classics"] .model-item,
+.ui-style-classics .model-item,
+[data-ui-style="classics"] .model-picker-search,
+.ui-style-classics .model-picker-search {
+    border-radius: 4px !important;
+}
+
+/* Clear / Discard Button */
+[data-ui-style="classics"] .composer-clear-btn,
+.ui-style-classics .composer-clear-btn {
+    border-radius: 4px !important;
+}
+
+/* Mode Pills (DeepSearch / Agent) */
+[data-ui-style="classics"] .composer-mode-pill,
+.ui-style-classics .composer-mode-pill {
+    border-radius: 4px !important;
+}
+
+/* Floating Scroll-to-Bottom Button */
+[data-ui-style="classics"] .chat-scroll-btn,
+.ui-style-classics .chat-scroll-btn {
+    border-radius: 6px !important;
+}
+
+[data-ui-style="classics"] .chat-scroll-btn.has-unread::after,
+.ui-style-classics .chat-scroll-btn.has-unread::after {
+    display: none !important;
+}
+
+/* ── 3. Rectangular Staged Attachment Items ── */
+[data-ui-style="classics"] .staged-img-thumb,
+.ui-style-classics .staged-img-thumb {
+    border-radius: 6px !important;
+}
+
+[data-ui-style="classics"] .staged-file-chip,
+.ui-style-classics .staged-file-chip {
+    border-radius: 6px !important;
+}
+
+[data-ui-style="classics"] .remove-staged-btn,
+.ui-style-classics .remove-staged-btn {
+    border-radius: 4px !important;
+}
+
+/* ── 4. Element Inspector Bar & Buttons (Classics Style) ── */
+[data-ui-style="classics"] .element-inspector-bar,
+.ui-style-classics .element-inspector-bar {
+    border-radius: 6px !important;
+    padding: 7px 12px 7px 14px !important;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border) !important;
+}
+
+[data-ui-style="classics"] .inspector-cancel-btn,
+.ui-style-classics .inspector-cancel-btn {
+    border-radius: 4px !important;
+    padding: 3px 8px !important;
+}
+
+/* ── 5. Responsive & Mobile Viewports ── */
+@media (max-width: 768px) {
+    [data-ui-style="classics"] .composer,
+    [data-ui-style="classics"] .composer-dock,
+    .ui-style-classics .composer,
+    .ui-style-classics .composer-dock {
+        border-radius: 8px !important;
+        background: var(--input-bg, var(--surface, #ffffff)) !important;
+    }
+}
+
+/* ── 6. Activity & Tool Execution List (Classics Style - Clean, Indented, No Circles/Hierarchy Line) ── */
+[data-ui-style="classics"] .activity-wrapper,
+.ui-style-classics .activity-wrapper {
+    margin-bottom: 8px !important;
+}
+
+[data-ui-style="classics"] .activity-toggle,
+.ui-style-classics .activity-toggle {
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    color: var(--text-secondary) !important;
+    padding: 2px 0 !important;
+    gap: 6px !important;
+}
+
+[data-ui-style="classics"] .activity-toggle:hover,
+.ui-style-classics .activity-toggle:hover {
+    color: var(--text-primary) !important;
+}
+
+[data-ui-style="classics"] .activity-toggle .chevron,
+.ui-style-classics .activity-toggle .chevron {
+    font-size: 8px !important;
+    width: 12px !important;
+    opacity: 0.7 !important;
+}
+
+/* Remove the vertical connecting line between badges entirely */
+[data-ui-style="classics"] .search-items-container::before,
+.ui-style-classics .search-items-container::before {
+    display: none !important;
+}
+
+/* Indent the child tool execution rows cleanly */
+[data-ui-style="classics"] .search-items-container,
+.ui-style-classics .search-items-container {
+    padding-left: 14px !important;
+    gap: 4px !important;
+    margin: 4px 0 !important;
+    border-left: none !important;
+}
+
+/* Remove the circular badge / ring chrome entirely */
+[data-ui-style="classics"] .search-badge-item .search-icon-circle,
+.ui-style-classics .search-badge-item .search-icon-circle {
+    display: none !important;
+}
+
+/* Hide the < > code icon tag in classics mode */
+[data-ui-style="classics"] .search-badge-item .preview-icon,
+.ui-style-classics .search-badge-item .preview-icon {
+    display: none !important;
+}
+
+/* Clean, indented text row for each tool execution */
+[data-ui-style="classics"] .search-badge-item,
+.ui-style-classics .search-badge-item {
+    display: flex !important;
+    align-items: baseline !important;
+    gap: 6px !important;
+    padding: 2px 0 !important;
+    min-height: auto !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+}
+
+/* Minimal bullet / prompt indicator */
+[data-ui-style="classics"] .search-badge-item::before,
+.ui-style-classics .search-badge-item::before {
+    content: "•";
+    display: inline-block;
+    color: var(--text-tertiary, #71717a);
+    font-size: 11px;
+    line-height: 1;
+    margin-right: 2px;
+    flex-shrink: 0;
+    transition: color 0.2s ease;
+}
+
+[data-ui-style="classics"] .search-badge-item.is-running::before,
+.ui-style-classics .search-badge-item.is-running::before {
+    content: "›";
+    color: var(--accent, #6366f1);
+    font-weight: 700;
+    font-size: 13px;
+    animation: classicsPulse 1.2s infinite ease-in-out;
+}
+
+@keyframes classicsPulse {
+    0%, 100% { opacity: 1; transform: translateX(0); }
+    50% { opacity: 0.4; transform: translateX(1px); }
+}
+
+/* Label styling: Running vs Completed */
+[data-ui-style="classics"] .search-badge-item .search-label,
+.ui-style-classics .search-badge-item .search-label {
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    color: var(--text-secondary, #a1a1aa) !important;
+    transition: color 0.2s ease;
+}
+
+[data-ui-style="classics"] .search-badge-item.is-running .search-label,
+.ui-style-classics .search-badge-item.is-running .search-label {
+    color: var(--accent, #6366f1) !important;
+}
+
+[data-ui-style="classics"] .search-badge-item.is-finished .search-label,
+.ui-style-classics .search-badge-item.is-finished .search-label {
+    color: var(--text-secondary, #a1a1aa) !important;
+}
+
+/* Target detail / command / path — monospace only for command-type tools */
+[data-ui-style="classics"] .search-badge-item .search-query,
+.ui-style-classics .search-badge-item .search-query {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+    font-size: 12.5px !important;
+    color: var(--text-primary, #e4e4e7) !important;
+    font-weight: 500 !important;
+}
+
+/* Non-command tool query (web search, file read label) — back to regular font */
+[data-ui-style="classics"] .search-badge-item:not(.timer-badge) .search-query,
+.ui-style-classics .search-badge-item:not(.timer-badge) .search-query {
+    font-family: inherit !important;
+    font-weight: 400 !important;
+    color: var(--text-secondary, #a1a1aa) !important;
+}
+
+/* Keep monospace + bold for timer-badge and explicitly command-type badges */
+[data-ui-style="classics"] .search-badge-item.timer-badge .search-query,
+.ui-style-classics .search-badge-item.timer-badge .search-query {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+    font-size: 12px !important;
+    color: var(--text-primary, #e4e4e7) !important;
+    font-weight: 500 !important;
+}
+
+/* Expand chevron */
+[data-ui-style="classics"] .search-badge-item .badge-expand-chevron,
+.ui-style-classics .search-badge-item .badge-expand-chevron {
+    font-size: 8px !important;
+    color: var(--text-tertiary) !important;
+    opacity: 0.6 !important;
+    margin-left: 4px !important;
+}
+
+[data-ui-style="classics"] .search-badge-item.open .badge-expand-chevron,
+.ui-style-classics .search-badge-item.open .badge-expand-chevron {
+    transform: rotate(90deg);
+    opacity: 1 !important;
+    color: var(--text-primary) !important;
+}
+
+/* Collapsible output — keep collapsed during streaming in classics.
+   Only open on explicit .open (user click). No card chrome at all. */
+[data-ui-style="classics"] .badge-collapse,
+.ui-style-classics .badge-collapse {
+    grid-template-rows: 0fr !important;
+    margin-left: 14px !important;
+    margin-top: 1px !important;
+    margin-bottom: 2px !important;
+    max-width: calc(100% - 14px) !important;
+    border-radius: 0 !important;
+    border: none !important;
+    border-left: 2px solid var(--border, rgba(255,255,255,0.1)) !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding-left: 8px !important;
+}
+
+/* Allow expand only when user clicks (open class), not during streaming */
+[data-ui-style="classics"] .search-badge-item.open + .badge-collapse,
+.ui-style-classics .search-badge-item.open + .badge-collapse {
+    grid-template-rows: 1fr !important;
+}
+
+/* Strip the card chrome off the command output box itself */
+[data-ui-style="classics"] .command-output-box,
+.ui-style-classics .command-output-box {
+    background: transparent !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    padding: 4px 0 !important;
+}
+
+[data-ui-style="classics"] .command-output-box pre,
+.ui-style-classics .command-output-box pre {
+    padding: 0 !important;
+    font-size: 11.5px !important;
+    color: var(--text-secondary) !important;
+    max-height: 200px !important;
+    border-radius: 0 !important;
+}
+
+/* Keep command visible when expanded */
+
+/* Hide the Terminal chip button */
+[data-ui-style="classics"] .badge-open-pty-btn,
+.ui-style-classics .badge-open-pty-btn {
+    display: none !important;
+}
+
+/* Subtle separator */
+[data-ui-style="classics"] .command-output-sep,
+.ui-style-classics .command-output-sep {
+    border-top-color: var(--border) !important;
+    margin: 2px 0 !important;
+    opacity: 0.4 !important;
+}
+
+/* Result text */
+[data-ui-style="classics"] .command-output-res,
+.ui-style-classics .command-output-res {
+    color: var(--text-secondary) !important;
+    font-size: 11.5px !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+}
+
+[data-ui-style="classics"] .command-output-res:empty::after,
+.ui-style-classics .command-output-res:empty::after {
+    content: "running…" !important;
+    color: var(--text-tertiary) !important;
+    font-style: italic !important;
+    font-family: inherit !important;
+}
+
+/* Intermediate reasoning / thought items inside activity in classics mode */
+[data-ui-style="classics"] .activity-thought-item,
+.ui-style-classics .activity-thought-item {
+    padding: 0 !important;
+    border-left: none !important;
+    margin: 2px 0 !important;
+    font-style: normal !important;
+}
+
+/* Thought disclosure in classics mode — minimal, no brain SVG, clean indent */
+[data-ui-style="classics"] .thought-box,
+.ui-style-classics .thought-box {
+    margin: 2px 0 4px 0 !important;
+}
+
+[data-ui-style="classics"] .thought-summary,
+.ui-style-classics .thought-summary {
+    padding: 2px 0 !important;
+    gap: 4px !important;
+}
+
+[data-ui-style="classics"] .thought-header,
+.ui-style-classics .thought-header {
+    font-size: 12px !important;
+    font-weight: 400 !important;
+    color: var(--text-tertiary, #71717a) !important;
+    gap: 5px !important;
+}
+
+[data-ui-style="classics"] .thought-summary:hover .thought-header,
+.ui-style-classics .thought-summary:hover .thought-header {
+    color: var(--text-secondary, #a1a1aa) !important;
+}
+
+/* Hide bulky brain SVG icon in classics mode, replace with subtle minimal bullet */
+[data-ui-style="classics"] .thought-brain-icon,
+.ui-style-classics .thought-brain-icon {
+    display: none !important;
+}
+
+[data-ui-style="classics"] .thought-summary::before,
+.ui-style-classics .thought-summary::before {
+    content: "•";
+    display: inline-block;
+    color: var(--text-tertiary, #71717a);
+    font-size: 11px;
+    margin-right: 4px;
+}
+
+[data-ui-style="classics"] .thought-chevron,
+.ui-style-classics .thought-chevron {
+    font-size: 9px !important;
+    color: var(--text-tertiary, #71717a) !important;
+}
+
+[data-ui-style="classics"] .thought-body,
+.ui-style-classics .thought-body {
+    margin-top: 2px !important;
+    margin-left: 5px !important;
+    padding-left: 10px !important;
+    border-left: 2px solid var(--border, rgba(255,255,255,0.08)) !important;
+}
+
+[data-ui-style="classics"] .thought-content,
+.ui-style-classics .thought-content {
+    font-size: 12.5px !important;
+    line-height: 1.5 !important;
+    color: var(--text-tertiary, #71717a) !important;
+    font-style: italic !important;
+}
+
+/* File / Code viewer in classics mode — crisp minimal frame, no heavy shadow */
+[data-ui-style="classics"] .modern-viewer-window,
+.ui-style-classics .modern-viewer-window {
+    border-radius: 4px !important;
+    box-shadow: none !important;
+    border: 1px solid var(--border) !important;
+    margin: 4px 0 !important;
+    background: transparent !important;
+}
+
+[data-ui-style="classics"] .mv-header,
+.ui-style-classics .mv-header {
+    background: var(--surface-1, rgba(255, 255, 255, 0.03)) !important;
+    border-bottom: 1px solid var(--border) !important;
+    padding: 4px 10px !important;
+    font-size: 12px !important;
+}
+
+[data-ui-style="classics"] .checkpoint-view-btn,
+.ui-style-classics .checkpoint-view-btn {
+    border-radius: 3px !important;
+    font-size: 11px !important;
+    padding: 1px 6px !important;
+    box-shadow: none !important;
+}
+
+/* ── 7. Follow-up Suggestions in Classics Style ── */
+[data-ui-style="classics"] .followup-suggestions,
+.ui-style-classics .followup-suggestions {
+    gap: 6px !important;
+    margin-top: 14px !important;
+}
+
+[data-ui-style="classics"] .followup-item,
+.ui-style-classics .followup-item {
+    border-radius: 4px !important;
+    border: none !important;
+    background: #101012 !important;
+    box-shadow: none !important;
+    padding: 8px 14px !important;
+    font-size: 13px !important;
+    line-height: 1.4 !important;
+    color: var(--text-secondary, #9ca3af) !important;
+    position: relative !important;
+    overflow: hidden !important;
+    transition: background-color 0.15s ease, color 0.15s ease !important;
+}
+
+[data-ui-style="classics"] .followup-item:hover,
+.ui-style-classics .followup-item:hover {
+    background: #17171a !important;
+    border: none !important;
+    color: var(--text-primary, #ffffff) !important;
+    transform: none !important;
+}
+
+/* Hide static arrow in front */
+[data-ui-style="classics"] .followup-item .followup-icon,
+.ui-style-classics .followup-item .followup-icon {
+    display: none !important;
+}
+
+/* Play arrow container */
+[data-ui-style="classics"] .followup-play-arrow,
+.ui-style-classics .followup-play-arrow {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 0 !important;
+    max-width: 0 !important;
+    margin-right: 0 !important;
+    opacity: 0 !important;
+    overflow: hidden !important;
+    pointer-events: none !important;
+    flex-shrink: 0 !important;
+    color: var(--text-primary, #ffffff) !important;
+    margin-top: 2px !important;
+    transform: translateY(0px) translateX(-4px) !important;
+    transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+                max-width 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+                width 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+                margin-right 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+                transform 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+/* Bigger play icon */
+[data-ui-style="classics"] .followup-play-icon,
+.ui-style-classics .followup-play-icon {
+    display: inline-block !important;
+    width: 14px !important;
+    height: 14px !important;
+    fill: currentColor !important;
+    flex-shrink: 0 !important;
+}
+
+/* Reveal play arrow on hover */
+[data-ui-style="classics"] .followup-item:hover .followup-play-arrow,
+.ui-style-classics .followup-item:hover .followup-play-arrow {
+    opacity: 1 !important;
+    max-width: 22px !important;
+    width: 15px !important;
+    margin-right: 10px !important;
+    transform: translateY(0px) translateX(0) !important;
+}
+
+/* Quicker hovering left-to-right animation on play icon */
+[data-ui-style="classics"] .followup-item:hover .followup-play-icon,
+.ui-style-classics .followup-item:hover .followup-play-icon {
+    animation: followupPlayHover 0.65s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate !important;
+}
+
+@keyframes followupPlayHover {
+    0% {
+        transform: translateX(0px);
+    }
+    100% {
+        transform: translateX(4.5px);
+    }
+}
+
+

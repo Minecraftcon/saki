@@ -1,0 +1,661 @@
+/* =========================================================
+   INPUT AREA, COMPOSER, STAGED ATTACHMENTS & BOTTOM SHEET
+   ========================================================= */
+#inputArea {
+    position: absolute;
+    bottom: 0; 
+    left: 0; 
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 16px max(20px, env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px));
+    pointer-events: none;
+    background: linear-gradient(to bottom, transparent 0%, var(--bg) 35%, var(--bg) 100%);
+    z-index: 50;
+    box-sizing: border-box;
+    transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+
+:root {
+    /* Enable smooth interpolation between intrinsic and fixed sizing */
+    interpolate-size: allow-keywords;
+}
+
+.composer,
+.composer-dock {
+    pointer-events: auto !important;
+    width: min(900px, 100%);
+    margin-left: auto;
+    margin-right: auto;
+    display: flex;
+    flex-direction: column;
+    padding: 8px 12px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    box-shadow: 0 4px 20px var(--shadow);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    position: relative;
+    z-index: 51;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+/* Top Resize Handle for easy vertical dragging */
+.composer-top-resizer {
+    position: absolute;
+    top: -7px;
+    left: 0;
+    right: 0;
+    height: 14px;
+    cursor: ns-resize;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto !important;
+}
+
+.composer-top-resizer::after {
+    content: "";
+    width: 36px;
+    height: 3px;
+    border-radius: 3px;
+    background: transparent;
+    transition: background 0.15s ease, width 0.15s ease;
+}
+
+.composer-top-resizer:hover::after,
+.composer-top-resizer.is-resizing::after {
+    background: var(--border-strong, rgba(255, 255, 255, 0.35));
+    width: 54px;
+}
+
+.composer-input-row {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: 8px;
+}
+
+.composer:focus-within,
+.composer-dock:focus-within {
+    border-color: #4f4f4f;
+    box-shadow: 0 12px 36px var(--shadow-strong);
+    background: var(--code-bg);
+}
+
+/* Compact mode: Perfect vertical centering across input row */
+.composer-dock.composer-compact .composer-input-row {
+    align-items: center;
+}
+
+/* Expanded mode: Anchors buttons to the bottom as the top grows upward */
+.composer-dock.composer-expanded .composer-input-row {
+    align-items: flex-end;
+}
+
+/* Plus Attachment Button on the Left - Compact 28x28 size */
+.attach-btn {
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    cursor: pointer;
+    margin: 0;
+    transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
+}
+
+.attach-btn:hover {
+    background: var(--hover-3);
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+}
+
+.attach-btn:active {
+    transform: scale(0.94);
+}
+
+.attach-btn svg {
+    width: 15px;
+    height: 15px;
+    stroke-width: 2.2;
+}
+
+/* Chatbox Model Picker Button */
+.chatbox-model-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    user-select: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: min(240px, 45vw);
+    -webkit-tap-highlight-color: transparent;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+
+.chatbox-model-btn:hover {
+    background: var(--accent-subtle, var(--hover-3));
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+}
+
+.chatbox-model-btn:active {
+    transform: scale(0.97);
+}
+
+.chatbox-model-btn.is-open {
+    background: var(--accent-subtle, var(--hover-3));
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+}
+
+.chatbox-model-btn .model-picker-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.chatbox-model-btn .model-picker-chevron {
+    width: 12px;
+    height: 12px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+    transition: transform 0.2s ease, color 0.15s ease;
+}
+
+.chatbox-model-btn.is-open .model-picker-chevron {
+    transform: rotate(180deg);
+    color: var(--text-primary);
+}
+
+/* Action Toolbar inside Composer */
+.composer-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    margin-top: 6px;
+    gap: 8px;
+}
+
+.composer-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
+}
+
+.composer-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+/* Center column with staged files strip and input - expands upwards */
+.composer-main-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 4px;
+    justify-content: center;
+}
+
+.composer-dock.composer-expanded .composer-main-col {
+    justify-content: flex-end;
+}
+
+@keyframes stageSlideDown {
+    from {
+        opacity: 0;
+        transform: translateY(-6px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Textarea input - seamlessly centered in compact mode, expands upward smoothly */
+.composer-input-wrapper {
+    position: relative;
+    width: 100%;
+}
+
+.composer-highlighter {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0 8px;
+    line-height: 24px;
+    font-size: 15px;
+    outline: none;
+    font-family: inherit;
+    box-sizing: border-box;
+    overflow-y: hidden;
+    vertical-align: middle;
+    white-space: pre-wrap;
+    word-break: break-word;
+    pointer-events: none;
+    color: transparent;
+    z-index: 0;
+}
+
+.composer-dock.composer-expanded .composer-highlighter {
+    padding: 4px 8px;
+    line-height: 1.45;
+}
+
+.chatbox-skill-token,
+.chatbox-entity-token {
+    background: rgba(255, 255, 255, 0.06);
+    color: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    padding: 1px 4px;
+    box-sizing: border-box;
+    display: inline;
+}
+
+[data-theme="light"] .chatbox-skill-token,
+[data-theme="light"] .chatbox-entity-token {
+    background: #F4F4F2;
+    border: 1px solid #EAEAEA;
+}
+
+[data-ui-style="classics"] .chatbox-entity-token,
+.ui-style-classics .chatbox-entity-token {
+    border-radius: 4px !important;
+}
+
+.composer-textarea {
+    position: relative;
+    z-index: 1;
+    flex: none;
+    width: 100%;
+    resize: none;
+    min-height: 24px;
+    height: 24px;
+    max-height: 240px;
+    padding: 0 8px;
+    line-height: 24px;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 15px;
+    outline: none;
+    font-family: inherit;
+    pointer-events: auto !important;
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    box-sizing: border-box;
+    overflow-y: hidden;
+    vertical-align: middle;
+}
+
+.composer-dock.composer-expanded .composer-textarea {
+    padding: 4px 8px;
+    line-height: 1.45;
+}
+
+.composer-textarea::placeholder {
+    color: var(--text-tertiary);
+    font-weight: 400;
+}
+
+/* Right Actions Container: Clear and Send buttons */
+.composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    margin: 0;
+}
+
+/* Discard / Clear Button */
+.composer-clear-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 0.15s, color 0.15s, transform 0.15s;
+    flex-shrink: 0;
+}
+
+.composer-clear-btn:hover {
+    background: var(--hover-3);
+    color: var(--text-primary);
+}
+
+.composer-clear-btn:active {
+    transform: scale(0.92);
+}
+
+.composer-clear-btn svg {
+    width: 12px;
+    height: 12px;
+}
+
+/* Morphing Send / Stop Button - Original fixed 36x36 size and position */
+.composer-send-btn,
+#send {
+    width: 36px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: none;
+    background: var(--send-btn-bg);
+    color: var(--send-btn-fg);
+    cursor: pointer;
+    margin: 0;
+    transition: background 0.2s ease, transform 0.15s ease, opacity 0.15s ease;
+    pointer-events: auto !important;
+}
+
+.composer-send-btn:hover,
+#send:hover {
+    background: var(--accent-hover);
+    transform: scale(1.04);
+}
+
+.composer-send-btn:active,
+#send:active {
+    transform: scale(0.94);
+}
+
+.composer-send-btn:disabled,
+#send:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.composer-send-btn svg,
+#send svg {
+    width: 18px;
+    height: 18px;
+    stroke-width: 2.5;
+}
+
+.composer-send-btn.generating,
+#send.generating {
+    background: var(--send-btn-bg);
+    color: var(--send-btn-fg);
+}
+
+.composer-send-btn.generating svg,
+#send.generating svg,
+.composer-send-btn svg.stop-icon,
+#send svg.stop-icon {
+    fill: currentColor !important;
+    width: 14px !important;
+    height: 14px !important;
+}
+
+/* Reduced motion preference */
+@media (prefers-reduced-motion: reduce) {
+    .composer,
+    .composer-dock,
+    .composer-textarea,
+    .staged-attachments-strip {
+        transition: none !important;
+        animation: none !important;
+    }
+}
+
+/* Staged Attachment Preview Strip (Placed at the top of composer-dock, starting from corner over plus button) */
+.staged-attachments-strip {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 2px 2px 6px 2px;
+    max-height: 140px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    animation: stageSlideDown 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.staged-items-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding-top: 5px;
+    padding-right: 6px;
+    padding-bottom: 2px;
+}
+
+.staged-att-item {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.staged-image-item {
+    padding: 4px 5px 0 0;
+}
+
+.staged-img-preview {
+    position: relative;
+    width: 54px;
+    height: 54px;
+    cursor: pointer;
+    transition: transform 0.15s ease;
+}
+
+.staged-img-preview:hover {
+    transform: scale(1.03);
+}
+
+.staged-img-thumb {
+    width: 100%;
+    height: 100%;
+    border-radius: 11px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    position: relative;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.staged-img-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.staged-img-badge {
+    position: absolute;
+    bottom: 2px;
+    left: 2px;
+    right: 2px;
+    background: rgba(0, 0, 0, 0.78);
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 500;
+    color: var(--text-primary);
+    text-align: center;
+    padding: 1px 0;
+    pointer-events: none;
+    letter-spacing: 0.02em;
+}
+
+.staged-doc-item {
+    padding: 4px 5px 0 0;
+}
+
+.staged-doc-preview {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    font-size: 12px;
+    color: var(--text-primary);
+    max-width: 220px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.staged-doc-preview svg {
+    width: 15px;
+    height: 15px;
+    color: var(--accent);
+    flex-shrink: 0;
+}
+
+.staged-doc-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.staged-doc-size {
+    color: var(--text-secondary);
+    font-size: 11px;
+    flex-shrink: 0;
+}
+
+/* Remove button: positioned over the top-right corner of the item, NEVER cut off! */
+.staged-att-del {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--surface-3);
+    border: 1.5px solid #1b1b1b;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    box-shadow: 0 2px 6px var(--scrim);
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease, color 0.15s ease;
+    z-index: 10;
+}
+
+.staged-att-del:hover {
+    background: #ef4444;
+    border-color: #ef4444;
+    color: var(--text-primary);
+    transform: scale(1.12);
+}
+
+.staged-att-del svg {
+    width: 10px;
+    height: 10px;
+    stroke-width: 2.5;
+}
+
+
+
+
+
+/* ── Active Skills Strip inside Input Area ── */
+.composer-skills-strip {
+    position: relative;
+    z-index: 65;
+    pointer-events: auto;
+    padding: 0 2px 4px 2px !important;
+}
+
+/* ── Reasoning Effort Control Button beside Model Picker ── */
+.chatbox-reasoning-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    user-select: none;
+    flex-shrink: 0;
+    white-space: nowrap;
+    -webkit-tap-highlight-color: transparent;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.chatbox-reasoning-btn:hover {
+    background: var(--accent-subtle, var(--hover-3));
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+}
+
+.chatbox-reasoning-btn:active {
+    transform: scale(0.97);
+}
+
+@media (max-width: 640px) {
+    .composer-toolbar {
+        gap: 6px;
+    }
+    .composer-toolbar-left {
+        gap: 5px;
+    }
+    .attach-btn {
+        flex-shrink: 0;
+        -webkit-tap-highlight-color: transparent;
+    }
+    .composer-send-btn {
+        -webkit-tap-highlight-color: transparent;
+    }
+    .chatbox-model-btn {
+        max-width: none;
+        padding: 0 8px !important;
+        font-size: 11.5px !important;
+    }
+    .chatbox-reasoning-btn {
+        padding: 0 8px !important;
+        font-size: 11.5px !important;
+    }
+}

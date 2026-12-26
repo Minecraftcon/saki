@@ -15,7 +15,7 @@ const DefaultContextTokens = 65000
 
 // DefaultTriggerRatio is the context fill fraction at which
 // auto-compaction triggers when nothing more specific is configured.
-const DefaultTriggerRatio = 0.85
+const DefaultTriggerRatio = 0.93
 
 // ModelContextConfig is the per-model context setting. Models are keyed by
 // model ID alone — provider is intentionally ignored, so the same model
@@ -127,7 +127,7 @@ func SetProviderContext(provider string, tokens int) error {
 // Resolve returns the effective (contextTokens, triggerRatio) for a
 // provider+model pair. Precedence: model entry (by model ID only, provider
 // ignored) > provider entry > default_context > DefaultContextTokens;
-// trigger ratio likewise falls back to DefaultTriggerRatio (0.85) and is
+// trigger ratio likewise falls back to DefaultTriggerRatio (0.93) and is
 // clamped to (0, 1].
 func (c ContextConfig) Resolve(provider, model string) (int, float64) {
 	ctxTokens := c.DefaultContext

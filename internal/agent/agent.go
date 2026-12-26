@@ -275,6 +275,7 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	a.activeRuns.Add(1)
 	defer a.activeRuns.Add(-1)
 	nq := a.Notifications()
+	repeatGuard := newToolRepeatGuard()
 
 	// Hook background task completions into the unified NotificationQueue
 	// and emit a task_done event for TUI/SSE listeners.
@@ -322,7 +323,7 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 			}
 		}
 		// Auto-compaction: when the active context crosses the configured
-		// fill ratio (default 85% of the resolved context window), replace
+		// fill ratio (default 93% of the resolved context window), replace
 		// older history with a summary. Full transcript stays on disk;
 		// ActiveMessages() below is the compacted view. Best-effort: a
 		// failed compaction leaves the un-compacted context in place.
@@ -497,6 +498,8 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 				cmdFinished.Store(true)
 				if execErr != nil {
 					result = "error: " + execErr.Error()
+				} else if nudge := repeatGuard.Check(tc.Name, tc.Arguments); nudge != "" {
+					result += nudge
 				}
 			}
 

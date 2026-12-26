@@ -1,0 +1,812 @@
+/* =========================================================
+   MULTIAI REAL PTY INTERACTIVE TERMINAL DRAWER & PANEL
+   Aesthetic, Minimalist, Warm Monochrome Theme
+   Supports 4 Dock Positions: Left (Default), Right, Down, Up
+   ========================================================= */
+
+:root {
+    --term-panel-width: 360px;
+    --term-panel-height: 320px;
+}
+
+/* App shell layout responds smoothly when terminal docks */
+#appShell {
+    transition: margin 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+                width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+                height 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ── 1. Body Dock Classes (Pushing Chat Aside / Up / Down) ── */
+/* On desktop and tablet viewports (>= 769px): push chat aside cleanly, allow full resizability */
+@media (min-width: 769px) {
+    body.term-open-left #appShell {
+        margin-left: var(--term-panel-width);
+        width: calc(100% - var(--term-panel-width));
+    }
+
+    body.term-open-right #appShell {
+        margin-right: var(--term-panel-width);
+        width: calc(100% - var(--term-panel-width));
+    }
+}
+
+/* Mobile & narrow viewports (<= 768px): FULLSCREEN terminal mode to prevent impossible side-by-side squashing */
+@media (max-width: 768px) {
+    body.term-open-left #appShell,
+    body.term-open-right #appShell {
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+        width: 100% !important;
+    }
+
+    .terminal-drawer:not(.fused-mode) {
+        display: none !important;
+    }
+
+    .terminal-drawer.open:not(.fused-mode) {
+        display: flex !important;
+        top: 0 !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        width: 100vw !important;
+        max-width: 100vw !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
+        transform: none !important;
+        border: none !important;
+        border-radius: 0 !important;
+        z-index: 1000 !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+    }
+
+    .terminal-drawer:not(.fused-mode) .terminal-resizer {
+        display: none !important;
+    }
+
+    /* On mobile fullscreen, dock-switcher and expand buttons are redundant */
+    .terminal-drawer:not(.fused-mode) .terminal-dock-picker,
+    .terminal-drawer:not(.fused-mode) #terminalExpandBtn {
+        display: none !important;
+    }
+}
+
+html.is-android .terminal-drawer:not(.fused-mode) {
+    display: none !important;
+}
+
+html.is-android .terminal-drawer.open:not(.fused-mode) {
+    display: flex !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    transform: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    z-index: 1000 !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+}
+
+html.is-android .terminal-drawer:not(.fused-mode) .terminal-resizer,
+html.is-android .terminal-drawer:not(.fused-mode) .terminal-dock-picker,
+html.is-android .terminal-drawer:not(.fused-mode) #terminalExpandBtn {
+    display: none !important;
+}
+
+body.term-open-bottom #appShell {
+    height: calc((100dvh / var(--ui-scale, 1)) - var(--term-panel-height));
+}
+
+body.term-open-top #appShell {
+    margin-top: var(--term-panel-height);
+    height: calc((100dvh / var(--ui-scale, 1)) - var(--term-panel-height));
+}
+
+/* ── 2. Terminal Panel Base Container ── */
+/* z-index: 1000 ensures terminal drawer floats in foreground above side panels */
+.terminal-drawer {
+    position: fixed;
+    background: var(--card-bg, #111113);
+    z-index: 1000;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+                opacity 0.2s ease,
+                width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+                height 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    opacity: 0;
+    pointer-events: none;
+    font-family: 'JetBrains Mono', monospace;
+    overflow: hidden;
+}
+
+/* ── 3. Dock Position Variants ── */
+
+/* A. DOCK LEFT (Default) */
+.terminal-drawer.dock-left {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--term-panel-width);
+    height: 100vh;
+    border-right: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+    transform: translateX(-105%);
+}
+
+.terminal-drawer.dock-left.open {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.terminal-drawer.dock-left .terminal-resizer {
+    top: 0;
+    bottom: 0;
+    right: -10px;
+    width: 20px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 100;
+}
+
+.terminal-drawer.dock-left .terminal-resizer::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 48px;
+    background: var(--border, rgba(255, 255, 255, 0.16));
+    border-radius: 3px;
+    transition: background 0.15s ease, height 0.15s ease;
+}
+
+.terminal-drawer.dock-left .terminal-resizer:hover::after,
+.terminal-drawer.dock-left .terminal-resizer.resizing::after {
+    background: var(--accent, #3b82f6);
+    height: 64px;
+}
+
+/* B. DOCK RIGHT */
+.terminal-drawer.dock-right {
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: var(--term-panel-width);
+    height: 100vh;
+    border-left: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+    transform: translateX(105%);
+}
+
+.terminal-drawer.dock-right.open {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.terminal-drawer.dock-right .terminal-resizer {
+    top: 0;
+    bottom: 0;
+    left: -10px;
+    width: 20px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 100;
+}
+
+.terminal-drawer.dock-right .terminal-resizer::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 8px;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 48px;
+    background: var(--border, rgba(255, 255, 255, 0.16));
+    border-radius: 3px;
+    transition: background 0.15s ease, height 0.15s ease;
+}
+
+.terminal-drawer.dock-right .terminal-resizer:hover::after,
+.terminal-drawer.dock-right .terminal-resizer.resizing::after {
+    background: var(--accent, #3b82f6);
+    height: 64px;
+}
+
+/* C. DOCK DOWN (Bottom) */
+.terminal-drawer.dock-bottom {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--term-panel-height);
+    width: 100% !important;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+    transform: translateY(105%);
+}
+
+.terminal-drawer.dock-bottom.open {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.terminal-drawer.dock-bottom .terminal-resizer {
+    top: -10px;
+    left: 0;
+    right: 0;
+    height: 20px;
+    cursor: row-resize;
+    z-index: 100;
+}
+
+.terminal-drawer.dock-bottom .terminal-resizer::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 8px;
+    transform: translateX(-50%);
+    height: 3px;
+    width: 48px;
+    background: var(--border, rgba(255, 255, 255, 0.16));
+    border-radius: 3px;
+    transition: background 0.15s ease, width 0.15s ease;
+}
+
+.terminal-drawer.dock-bottom .terminal-resizer:hover::after,
+.terminal-drawer.dock-bottom .terminal-resizer.resizing::after {
+    background: var(--accent, #3b82f6);
+    width: 64px;
+}
+
+/* D. DOCK UP (Top) */
+.terminal-drawer.dock-top {
+    left: 0;
+    right: 0;
+    top: 0;
+    height: var(--term-panel-height);
+    width: 100% !important;
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+    transform: translateY(-105%);
+}
+
+.terminal-drawer.dock-top.open {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.terminal-drawer.dock-top .terminal-resizer {
+    bottom: -4px;
+    left: 0;
+    right: 0;
+    height: 8px;
+    cursor: row-resize;
+}
+
+.terminal-drawer.dock-top .terminal-resizer:hover::after,
+.terminal-drawer.dock-top .terminal-resizer.resizing::after {
+    content: "";
+    position: absolute;
+    bottom: 3px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 48px;
+    height: 2px;
+    background: var(--border-strong, rgba(255, 255, 255, 0.25));
+    border-radius: 2px;
+}
+
+/* FULLSCREEN OVERRIDE */
+.terminal-drawer.fullscreen {
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+    transform: none !important;
+    border: none !important;
+}
+
+/* ── 4. Resizer Handle ── */
+.terminal-resizer {
+    position: absolute;
+    z-index: 10;
+    background: transparent;
+}
+
+/* ── 5. Terminal Header ── */
+.terminal-header {
+    height: 38px;
+    min-height: 38px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px;
+    background: var(--bg-alt, #0c0c0e);
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    user-select: none;
+}
+
+.terminal-header-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+}
+
+.terminal-title-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-primary, #f2f2f2);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    flex-shrink: 0;
+}
+
+/* Back to Chat Switcher Button inside Terminal Header */
+.terminal-chat-switch-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    background: var(--surface-2, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+    border-radius: 6px;
+    color: var(--text-primary, #f4f4f5);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+    flex-shrink: 0;
+}
+
+.terminal-chat-switch-btn:hover {
+    background: var(--hover, rgba(255, 255, 255, 0.15));
+    border-color: var(--border-strong, rgba(255, 255, 255, 0.25));
+}
+
+/* Mobile: replace the header pill with a small static dot on the right-panel toggle */
+@media (max-width: 768px), (pointer: coarse) {
+    .header-terminal-pill {
+        display: none !important;
+    }
+
+    #headerRightPanelBtn.has-active-terminal {
+        position: relative;
+    }
+
+    #headerRightPanelBtn.has-active-terminal::after {
+        content: "";
+        position: absolute;
+        top: 5px;
+        right: 5px;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: #fff;
+        pointer-events: none;
+    }
+
+    :root[data-theme="light"] #headerRightPanelBtn.has-active-terminal::after {
+        background: #111;
+    }
+}
+
+/* Header Terminal Persistence Pill (visible in Chat view when session is alive) */
+.header-terminal-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    background: var(--surface-2, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+    border-radius: 6px;
+    color: var(--text-primary, #f4f4f5);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    animation: fadeIn 0.2s ease forwards;
+}
+
+.header-terminal-pill:hover {
+    background: var(--hover-2, rgba(255, 255, 255, 0.14));
+    border-color: var(--border-strong, rgba(255, 255, 255, 0.3));
+}
+
+.terminal-pulsing-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 6px #22c55e;
+    display: inline-block;
+    animation: terminalPulse 2s infinite ease-in-out;
+}
+
+@keyframes terminalPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.85); }
+}
+
+/* Active session indicator dot on side panel Terminal button */
+#panelTerminalBtn.has-active-session {
+    position: relative;
+}
+
+#panelTerminalBtn.has-active-session::after {
+    content: "";
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 6px #22c55e;
+}
+
+.terminal-title-badge svg {
+    width: 14px;
+    height: 14px;
+    stroke: var(--text-secondary, #9ca3af);
+}
+
+.terminal-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #346538;
+    display: inline-block;
+    transition: background 0.2s ease;
+}
+
+.terminal-status-dot.disconnected {
+    background: #9f2f2d;
+}
+
+/* Terminal Tabs */
+.terminal-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.terminal-tabs::-webkit-scrollbar {
+    display: none;
+}
+
+.terminal-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary, #9ca3af);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    font-family: inherit;
+    white-space: nowrap;
+}
+
+.terminal-tab:hover {
+    color: var(--text-primary, #ffffff);
+    background: var(--hover, rgba(255, 255, 255, 0.05));
+}
+
+.terminal-tab.active {
+    color: var(--text-primary, #ffffff);
+    background: var(--surface-2, #1f1f23);
+    border-color: var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.terminal-tab-close {
+    font-size: 11px;
+    color: var(--text-tertiary, #6b7280);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    display: inline-flex;
+    line-height: 1;
+}
+
+.terminal-tab-close:hover {
+    color: #e06c75;
+}
+
+.terminal-new-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    background: transparent;
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.05));
+    border-radius: 4px;
+    color: var(--text-secondary, #9ca3af);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+}
+
+.terminal-new-tab-btn:hover {
+    color: var(--text-primary, #ffffff);
+    background: var(--hover, rgba(255, 255, 255, 0.06));
+    border-color: var(--border, rgba(255, 255, 255, 0.12));
+}
+
+.terminal-new-tab-btn svg {
+    width: 12px;
+    height: 12px;
+}
+
+/* ── 6. Terminal Actions Right & Dock Picker ── */
+.terminal-header-right {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+}
+
+.terminal-dock-picker {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.terminal-dock-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    background: var(--surface-2, #18181b);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    border-radius: 8px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 116px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+    z-index: 1010;
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+    pointer-events: none;
+    transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.terminal-dock-popover.is-open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+}
+
+.dock-option-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+    font-family: inherit;
+    color: var(--text-secondary, #9ca3af);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.12s ease;
+}
+
+.dock-option-btn:hover {
+    color: var(--text-primary, #ffffff);
+    background: var(--hover, rgba(255, 255, 255, 0.06));
+}
+
+.dock-option-btn.active {
+    color: var(--text-primary, #ffffff);
+    background: var(--hover-2, rgba(255, 255, 255, 0.1));
+    border-color: var(--border, rgba(255, 255, 255, 0.12));
+}
+
+.dock-option-btn svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+}
+
+.terminal-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-secondary, #9ca3af);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.terminal-action-btn:hover {
+    color: var(--text-primary, #ffffff);
+    background: var(--hover, rgba(255, 255, 255, 0.08));
+}
+
+.terminal-action-btn.active {
+    color: var(--text-primary, #ffffff);
+    background: var(--hover-2, rgba(255, 255, 255, 0.12));
+}
+
+.terminal-action-btn svg {
+    width: 14px;
+    height: 14px;
+}
+
+/* ── 7. Terminal Body / Screen Container ── */
+.terminal-body {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background: #09090b;
+    padding: 6px 8px;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+.terminal-container {
+    width: 100%;
+    height: 100%;
+    position: relative;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+.terminal-container .xterm,
+.terminal-container .xterm-screen,
+.terminal-container .xterm-viewport {
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+}
+
+.terminal-container .xterm-viewport::-webkit-scrollbar {
+    width: 6px;
+}
+
+.terminal-container .xterm-viewport::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.terminal-container .xterm-viewport::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 3px;
+}
+
+.terminal-container .xterm-viewport::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.26);
+}
+
+/* Floating Scroll-to-Bottom Quick Pill for Touch & Desktop */
+.terminal-scroll-bottom-btn {
+    position: absolute;
+    bottom: 14px;
+    right: 14px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    background: #18181b;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 9999px;
+    color: #f4f4f5;
+    font-size: 11px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    z-index: 100;
+    opacity: 0;
+    transform: translateY(8px) scale(0.95);
+    pointer-events: none;
+    transition: opacity 0.16s ease, transform 0.16s ease, background 0.15s ease, border-color 0.15s ease;
+    user-select: none;
+}
+
+.terminal-scroll-bottom-btn.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+}
+
+.terminal-scroll-bottom-btn:hover {
+    background: #27272a;
+    border-color: rgba(255, 255, 255, 0.26);
+}
+
+.terminal-scroll-bottom-btn svg {
+    width: 12px;
+    height: 12px;
+    color: var(--text-secondary, #9ca3af);
+}
+
+.term-scroll-badge {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #ffffff;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+    .terminal-scroll-bottom-btn {
+        height: 32px;
+        padding: 0 12px;
+        bottom: 12px;
+        right: 12px;
+        font-size: 11.5px;
+    }
+
+    .terminal-container .xterm-viewport::-webkit-scrollbar {
+        width: 6px;
+    }
+
+    .terminal-container .xterm-viewport::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.28);
+    }
+}
+
+/* Open in PTY button on task badges in chat */
+.badge-open-pty-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    padding: 3px 7px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary, #9ca3af);
+    background: var(--surface-2, rgba(255, 255, 255, 0.04));
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    font-family: inherit;
+}
+
+.badge-open-pty-btn:hover {
+    color: var(--text-primary, #ffffff);
+    background: var(--hover, rgba(255, 255, 255, 0.08));
+}
+
+.badge-open-pty-btn svg {
+    width: 12px;
+    height: 12px;
+}

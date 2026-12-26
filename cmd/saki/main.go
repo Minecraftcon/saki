@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,6 +104,7 @@ func envTruthy(v string) bool {
 }
 
 func main() {
+	debug.SetMemoryLimit(64 << 20)
 	cfg := config.Default()
 
 	var (
@@ -334,6 +336,15 @@ func main() {
 
 	switch cmd {
 	case "serve":
+		urlHost := cfg.Host
+		if urlHost == "0.0.0.0" || urlHost == "::" {
+			urlHost = "127.0.0.1"
+		}
+		wantURL := fmt.Sprintf("http://%s:%d", urlHost, cfg.Port)
+		if st, err := server.LoadDaemonState(); err == nil && st.URL == wantURL && server.DaemonHealthy(st) {
+			fmt.Printf("saki serve already running at %s (pid=%d)\n", st.URL, st.PID)
+			return
+		}
 		if daemon {
 			var childArgs []string
 			for _, a := range filtered {

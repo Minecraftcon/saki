@@ -1,0 +1,1287 @@
+/* =========================================================
+   INTERACTIVE PLAN DOCK COMPONENT (CHATBOX DOCK)
+   FLOATING MINIMALIST DESIGN (DARK GRADIENT)
+   Minimal header: Task {percentage}                2/7
+   Lucide icons, monochrome done check, no 01/02 numbers.
+   ========================================================= */
+
+.plan-dock-card {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    position: relative;
+    user-select: none;
+    z-index: 52;
+    pointer-events: auto !important;
+    overflow: hidden;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.plan-dock-card.is-collapsed,
+.plan-dock-card.is-expanded {
+    width: min(900px, 100%);
+    margin: 0 auto 4px auto !important;
+    padding: 0 4px !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+}
+
+@keyframes planFloatingFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.plan-dock-card.closing {
+    animation: planFloatingFadeOut 0.16s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes planFloatingFadeOut {
+    from {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    to {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+}
+
+/* ── Collapsed Bar ────────────────────────────────────────── */
+.plan-dock-collapsed-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 3px 2px;
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    min-height: 28px;
+    box-sizing: border-box;
+    outline: none;
+    transition: opacity 0.15s ease;
+}
+
+.plan-dock-collapsed-bar:hover {
+    opacity: 0.92;
+}
+
+.plan-dock-collapsed-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    flex: 1;
+}
+
+.plan-dock-collapsed-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+}
+
+.plan-dock-collapsed-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.plan-dock-progress-pill {
+    font-size: 12px;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    padding: 0;
+    letter-spacing: 0.02em;
+}
+
+.plan-dock-expand-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--text-tertiary);
+    transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.plan-dock-expand-icon svg,
+.plan-dock-expand-icon i {
+    width: 13px;
+    height: 13px;
+}
+
+.plan-dock-collapsed-bar:hover .plan-dock-expand-icon {
+    color: var(--text-primary);
+    transform: translateY(-1px);
+}
+
+/* ── Expanded View (Minimal Header, No Separator Line) ────── */
+.plan-dock-expanded-view {
+    display: flex;
+    flex-direction: column;
+    padding: 2px 2px 4px 2px;
+    gap: 8px;
+    background: transparent;
+}
+
+.plan-dock-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+    outline: none;
+    padding: 2px 0 2px 0;
+    border-bottom: none !important;
+}
+
+.plan-dock-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.plan-dock-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    letter-spacing: -0.01em;
+}
+
+.plan-dock-pct-pill {
+    font-size: 12px;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-weight: 500;
+    color: var(--text-tertiary);
+    background: transparent;
+    padding: 0;
+    border: none;
+}
+
+.plan-dock-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.plan-dock-toggle-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    background: transparent;
+    border: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 0;
+    transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.plan-dock-toggle-btn:hover {
+    color: var(--text-primary);
+    transform: translateY(1px);
+}
+
+.plan-dock-toggle-btn svg,
+.plan-dock-toggle-btn i {
+    width: 13px;
+    height: 13px;
+}
+
+/* ── Tasks List (Direct Lucide Icons, No Numbers) ─────────── */
+.plan-dock-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 200px;
+    overflow-y: auto;
+    padding: 2px 0;
+    margin: 0;
+}
+
+.plan-dock-list::-webkit-scrollbar {
+    width: 3px;
+}
+
+.plan-dock-list::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.plan-dock-list::-webkit-scrollbar-thumb {
+    background: var(--scrollbar);
+    border-radius: 3px;
+}
+
+.plan-dock-item {
+    display: flex;
+    align-items: baseline;
+    gap: 9px;
+    padding: 2px 0;
+    font-size: 13px;
+    line-height: 1.45;
+    transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.plan-dock-item-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+
+/* Lucide check: monochrome, NOT bright green */
+.plan-lucide-check {
+    width: 13px;
+    height: 13px;
+    color: var(--text-tertiary);
+    stroke-width: 2.2;
+}
+
+/* Lucide spinner: monoline spinning loader */
+.plan-lucide-spin,
+svg.plan-lucide-spin,
+.plan-dock-card svg.lucide-loader-2,
+.plan-dock-spinner {
+    width: 13px !important;
+    height: 13px !important;
+    color: var(--text-primary);
+    stroke-width: 2.2;
+    display: inline-block !important;
+    transform-origin: center center !important;
+    transform-box: fill-box !important;
+    animation: planLucideSpin 0.75s linear infinite !important;
+}
+
+@keyframes planLucideSpin {
+    0% {
+        transform: rotate(0deg);
+    }
+    100% {
+        transform: rotate(360deg);
+    }
+}
+
+/* Lucide circle: clean subtle pending circle */
+.plan-lucide-circle {
+    width: 11px;
+    height: 11px;
+    color: var(--text-tertiary);
+    opacity: 0.45;
+    stroke-width: 1.8;
+}
+
+.plan-dock-item-content {
+    flex: 1;
+    word-break: break-word;
+}
+
+.plan-dock-item.is-completed {
+    color: var(--text-tertiary);
+    opacity: 0.45;
+}
+
+.plan-dock-item.is-completed .plan-dock-item-content {
+    text-decoration: line-through;
+}
+
+.plan-dock-item.is-in-progress {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.plan-dock-item.is-pending {
+    color: var(--text-secondary);
+    opacity: 0.75;
+}
+
+/* ── Window & Toolbar Enter/Exit Keyframe Animations ──────── */
+@keyframes dockBoxEnter {
+    0% {
+        opacity: 0;
+        transform: translateY(12px) scale(0.985);
+    }
+    60% {
+        opacity: 0.96;
+        transform: translateY(-1px) scale(1.002);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes dockBoxExit {
+    0% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+    }
+}
+
+@keyframes dockBarEnter {
+    0% {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes dockBarExit {
+    0% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+}
+
+@keyframes dockBackBtnSlide {
+    0% {
+        opacity: 0;
+        transform: translateX(-8px) scale(0.9);
+    }
+    60% {
+        transform: translateX(1px) scale(1.02);
+    }
+    100% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+}
+
+@keyframes dockToolbarEnter {
+    0% {
+        opacity: 0;
+        transform: translateY(6px) scale(0.98);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes dockToolbarExit {
+    0% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: translateY(-4px) scale(0.98);
+    }
+}
+
+@keyframes dockBoxSwitchExit {
+    0% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: scale(0.975);
+    }
+}
+
+@keyframes dockBoxSwitchEnter {
+    0% {
+        opacity: 0;
+        transform: scale(0.975) translateY(4px);
+    }
+    100% {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+    }
+}
+
+@keyframes dockRowEnter {
+    0% {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* ── Dual-Dock Bottom Toolbar ──────────────────────────────── */
+.dock-bottom-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 30px;
+    padding: 2px 0;
+    will-change: transform, opacity;
+}
+
+.dock-bottom-toolbar.is-entering {
+    animation: dockToolbarEnter 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dock-bottom-toolbar.is-closing {
+    animation: dockToolbarExit 0.11s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+}
+
+.dock-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.dock-toolbar-left::-webkit-scrollbar {
+    display: none;
+}
+
+.dock-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.dock-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    flex-shrink: 0;
+    white-space: nowrap;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    user-select: none;
+    outline: none;
+}
+
+.dock-tab-btn i,
+.dock-tab-btn svg {
+    width: 15px;
+    height: 15px;
+    stroke-width: 2;
+}
+
+.dock-tab-btn:hover {
+    color: var(--text-primary);
+    background: var(--hover);
+    transform: translateY(-1px);
+}
+
+.dock-tab-btn:active {
+    transform: translateY(0.5px) scale(0.95);
+}
+
+.dock-tab-btn.is-active {
+    color: var(--text-primary);
+    background: var(--hover-2, var(--hover));
+    border-color: var(--border);
+}
+
+.dock-tab-btn.has-changes {
+    color: var(--text-primary);
+}
+
+.dock-tab-badge {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 9999px;
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    letter-spacing: -0.01em;
+}
+
+.dock-tab-btn.is-active .dock-tab-badge {
+    color: var(--text-primary);
+}
+
+.dock-accept-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    background: var(--accent);
+    color: var(--send-btn-fg);
+    border: none;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.15s ease, transform 0.15s ease;
+    user-select: none;
+    outline: none;
+}
+
+.dock-accept-btn i,
+.dock-accept-btn svg {
+    width: 12px;
+    height: 12px;
+    stroke-width: 2.2;
+}
+
+.dock-accept-btn:hover {
+    opacity: 0.92;
+    transform: translateY(-0.5px);
+}
+
+.dock-accept-btn:active {
+    transform: translateY(0);
+}
+
+/* ── Expandable Window View & Header ──────────────────────── */
+.dock-window-view {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0;
+    width: 100%;
+    will-change: transform, opacity;
+}
+
+/* ── Changes Box & Tasks Box (Top, HAS BG) ────────────────── */
+.dock-changes-box,
+.dock-tasks-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    background: var(--surface) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 8px !important;
+    padding: 4px 6px !important;
+    box-shadow: 0 2px 10px var(--shadow) !important;
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    margin-bottom: 4px;
+    will-change: transform, opacity;
+}
+
+.dock-window-view.is-entering .dock-changes-box,
+.dock-window-view.is-entering .dock-tasks-box {
+    animation: dockBoxEnter 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dock-window-view.is-entering .dock-window-header {
+    animation: dockBarEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dock-window-view.is-entering .dock-back-btn {
+    animation: dockBackBtnSlide 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Staggered rows entrance */
+.dock-window-view.is-entering .dock-change-row,
+.dock-window-view.is-entering .plan-dock-item {
+    animation: dockRowEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.dock-window-view.is-entering .dock-change-row:nth-child(1),
+.dock-window-view.is-entering .plan-dock-item:nth-child(1) { animation-delay: 0.02s; }
+.dock-window-view.is-entering .dock-change-row:nth-child(2),
+.dock-window-view.is-entering .plan-dock-item:nth-child(2) { animation-delay: 0.04s; }
+.dock-window-view.is-entering .dock-change-row:nth-child(3),
+.dock-window-view.is-entering .plan-dock-item:nth-child(3) { animation-delay: 0.06s; }
+.dock-window-view.is-entering .dock-change-row:nth-child(4),
+.dock-window-view.is-entering .plan-dock-item:nth-child(4) { animation-delay: 0.08s; }
+.dock-window-view.is-entering .dock-change-row:nth-child(5),
+.dock-window-view.is-entering .plan-dock-item:nth-child(5) { animation-delay: 0.10s; }
+.dock-window-view.is-entering .dock-change-row:nth-child(n+6),
+.dock-window-view.is-entering .plan-dock-item:nth-child(n+6) { animation-delay: 0.12s; }
+
+.dock-window-view.is-entering .dock-empty-changes {
+    animation: dockRowEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Window Exit (Back Button or Toggle clicked) */
+.dock-window-view.is-closing .dock-changes-box,
+.dock-window-view.is-closing .dock-tasks-box {
+    animation: dockBoxExit 0.16s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+}
+
+.dock-window-view.is-closing .dock-window-header {
+    animation: dockBarExit 0.14s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+}
+
+/* Switching between Windows */
+.dock-window-view.is-switching-out .dock-changes-box,
+.dock-window-view.is-switching-out .dock-tasks-box {
+    animation: dockBoxSwitchExit 0.11s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+}
+
+.dock-window-view.is-switching-in .dock-changes-box,
+.dock-window-view.is-switching-in .dock-tasks-box {
+    animation: dockBoxSwitchEnter 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
+}
+
+.dock-changes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 0;
+}
+
+.dock-changes-list::-webkit-scrollbar {
+    width: 3px;
+}
+
+.dock-changes-list::-webkit-scrollbar-thumb {
+    background: var(--scrollbar);
+    border-radius: 3px;
+}
+
+.dock-change-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    transition: background 0.15s ease;
+    min-width: 0;
+}
+
+.dock-change-row:hover {
+    background: var(--hover);
+}
+
+.dock-change-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 12.5px;
+    overflow: hidden;
+    white-space: nowrap !important;
+}
+
+.dock-change-status-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--warning);
+    flex-shrink: 0;
+}
+
+.dock-change-status-dot.is-new {
+    color: var(--success);
+}
+
+.dock-change-status-dot i,
+.dock-change-status-dot svg {
+    width: 13px;
+    height: 13px;
+    stroke-width: 2.2;
+}
+
+.dock-diff-pill.add {
+    color: var(--success);
+    font-weight: 500;
+    font-size: 11.5px;
+    flex-shrink: 0;
+}
+
+.dock-diff-pill.del {
+    color: var(--error);
+    font-weight: 500;
+    font-size: 11.5px;
+    flex-shrink: 0;
+}
+
+.dock-file-name {
+    color: var(--text-primary);
+    font-weight: 600;
+    white-space: nowrap !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 1;
+    letter-spacing: -0.01em;
+}
+
+.dock-file-dir {
+    color: var(--text-tertiary);
+    font-size: 11.5px;
+    font-weight: 400;
+    white-space: nowrap !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 2;
+    opacity: 0.85;
+}
+
+.dock-file-dir::before {
+    content: "•";
+    margin-right: 5px;
+    opacity: 0.4;
+}
+
+.dock-change-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    opacity: 0.7;
+    transition: opacity 0.15s ease;
+}
+
+.dock-change-row:hover .dock-change-actions {
+    opacity: 1;
+}
+
+.dock-row-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: none;
+    background: transparent;
+    border-radius: 4px;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 0;
+    transition: all 0.15s ease;
+}
+
+.dock-row-action-btn:hover {
+    color: var(--text-primary);
+    background: var(--hover);
+}
+
+.dock-row-action-btn i,
+.dock-row-action-btn svg {
+    width: 13px;
+    height: 13px;
+}
+
+.dock-empty-changes {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 6px;
+    color: var(--text-tertiary);
+    font-size: 12.5px;
+    user-select: none;
+    letter-spacing: -0.01em;
+}
+
+/* ── Changes Bar (Bottom, NO BG) ──────────────────────────── */
+.dock-changes-bar,
+.dock-tasks-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 2px;
+    background: transparent !important;
+    border: none !important;
+    flex-wrap: nowrap !important;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.dock-window-header-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+}
+
+.dock-window-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.dock-back-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    background: transparent;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    padding: 0;
+    transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    outline: none;
+    flex-shrink: 0;
+}
+
+.dock-back-btn:hover {
+    color: var(--text-primary);
+    background: var(--hover);
+    transform: translateX(-2px);
+}
+
+.dock-back-btn:active {
+    transform: translateX(-3.5px) scale(0.92);
+}
+
+.dock-back-btn i,
+.dock-back-btn svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 2.2;
+}
+
+.dock-bar-file-icon,
+.dock-bar-task-icon {
+    width: 15px;
+    height: 15px;
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+}
+
+.dock-window-title {
+    font-size: 13px;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-weight: 500;
+    color: var(--text-primary);
+    letter-spacing: -0.01em;
+    white-space: nowrap !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dock-title-short {
+    display: none;
+}
+
+.dock-title-full {
+    display: inline;
+}
+
+.dock-reject-all-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 3px 6px;
+    border-radius: 4px;
+    transition: color 0.15s ease, background 0.15s ease;
+    outline: none;
+    white-space: nowrap !important;
+    flex-shrink: 0;
+}
+
+.dock-reject-all-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: var(--hover);
+}
+
+.dock-reject-all-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.dock-accept-all-btn {
+    background: var(--accent);
+    color: var(--send-btn-fg);
+    border: none;
+    border-radius: 4px;
+    padding: 3px 9px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    transition: background 0.15s ease, opacity 0.15s ease;
+    outline: none;
+    white-space: nowrap !important;
+    flex-shrink: 0;
+}
+
+.dock-accept-all-btn:hover:not(:disabled) {
+    background: var(--accent-hover);
+}
+
+.dock-accept-all-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.dock-accept-all-btn i,
+.dock-accept-all-btn svg {
+    width: 13px;
+    height: 13px;
+    stroke-width: 2.2;
+}
+
+.plan-dock-pct-pill {
+    font-size: 11.5px;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle, transparent);
+    padding: 2px 7px;
+    border-radius: 4px;
+    letter-spacing: -0.01em;
+    white-space: nowrap !important;
+    flex-shrink: 0;
+}
+
+/* ── Mobile Responsive Compact Mode ───────────────────────── */
+@media (max-width: 600px) {
+    .dock-title-full {
+        display: none !important;
+    }
+    .dock-title-short {
+        display: inline !important;
+    }
+
+    .dock-changes-box,
+    .dock-tasks-box {
+        padding: 3px 6px !important;
+        margin-bottom: 3px !important;
+        border-radius: 6px !important;
+    }
+
+    .dock-empty-changes {
+        padding: 6px 4px !important;
+        font-size: 11.5px !important;
+    }
+
+    .dock-change-row {
+        padding: 4px 6px !important;
+        gap: 6px !important;
+        font-size: 11.5px !important;
+    }
+
+    .dock-change-left {
+        gap: 5px !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        min-width: 0 !important;
+    }
+
+    .dock-file-name {
+        font-size: 11.5px !important;
+        font-weight: 500 !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        min-width: 0 !important;
+        flex-shrink: 1 !important;
+    }
+
+    .dock-file-dir {
+        display: none !important;
+    }
+
+    .dock-changes-bar,
+    .dock-tasks-bar {
+        gap: 6px !important;
+        padding: 1px 0 !important;
+    }
+
+    .dock-window-header-left {
+        gap: 4px !important;
+    }
+
+    .dock-window-header-right {
+        gap: 4px !important;
+    }
+
+    .dock-window-title {
+        font-size: 11.5px !important;
+    }
+
+    .dock-back-btn {
+        width: 18px !important;
+        height: 18px !important;
+    }
+
+    .dock-back-btn i,
+    .dock-back-btn svg {
+        width: 12px !important;
+        height: 12px !important;
+    }
+
+    .dock-bar-file-icon,
+    .dock-bar-task-icon {
+        width: 13px !important;
+        height: 13px !important;
+    }
+
+    .dock-reject-all-btn {
+        font-size: 11px !important;
+        padding: 2px 4px !important;
+    }
+
+    .dock-accept-all-btn {
+        font-size: 11px !important;
+        padding: 2px 7px !important;
+        border-radius: 5px !important;
+        gap: 2px !important;
+    }
+
+    .dock-accept-all-btn i,
+    .dock-accept-all-btn svg {
+        width: 11px !important;
+        height: 11px !important;
+    }
+
+    .plan-dock-pct-pill {
+        font-size: 10.5px !important;
+        padding: 1px 5px !important;
+    }
+
+    .plan-dock-item {
+        font-size: 11.5px !important;
+        gap: 6px !important;
+    }
+
+    .dock-bottom-toolbar {
+        gap: 6px !important;
+    }
+
+    .dock-toolbar-left {
+        gap: 4px !important;
+    }
+
+    .dock-toolbar-right {
+        gap: 4px !important;
+    }
+
+    .dock-tab-btn {
+        padding: 3px 5px !important;
+        gap: 3px !important;
+    }
+
+    .dock-tab-badge {
+        font-size: 10px !important;
+        padding: 1px 4px !important;
+    }
+
+    .dock-tab-timer {
+        font-size: 10.5px !important;
+        margin-left: 1px !important;
+    }
+}
+
+
+/* =========================================================
+   PREVIOUS BOXED CARD DESIGN (PRESERVED / COMMENTED OUT)
+   =========================================================
+.plan-dock-card.is-boxed-mode {
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    border-radius: 16px 16px 0 0;
+    margin: -4px -4px 8px -4px;
+    position: relative;
+    user-select: none;
+    z-index: 6;
+    overflow: hidden;
+    animation: planDockSlideDown 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.plan-dock-card.is-boxed-mode .plan-dock-collapsed-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    cursor: pointer;
+    background: transparent;
+    transition: background 0.15s ease;
+    min-height: 38px;
+    box-sizing: border-box;
+    outline: none;
+}
+
+.plan-dock-card.is-boxed-mode .plan-dock-collapsed-bar:hover {
+    background: var(--hover);
+}
+
+.plan-dock-card.is-boxed-mode .plan-dock-progress-pill {
+    font-size: 11px;
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    padding: 2px 7px;
+    border-radius: 9999px;
+    letter-spacing: 0.02em;
+}
+
+.plan-dock-card.is-boxed-mode .plan-dock-expanded-view {
+    display: flex;
+    flex-direction: column;
+    padding: 11px 14px 12px 14px;
+    gap: 8px;
+}
+
+.plan-dock-card.is-boxed-mode .plan-dock-progress-track {
+    width: 100%;
+    height: 3px;
+    background: var(--surface-3);
+    border-radius: 3px;
+    overflow: hidden;
+    margin: 2px 0 3px 0;
+}
+
+.plan-dock-card.is-boxed-mode .plan-dock-progress-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 3px;
+    transition: width 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ── Running Background Tasks Dock Tab & Window ───────────── */
+.dock-running-pulse {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-secondary);
+    box-shadow: 0 0 4px var(--border);
+    flex-shrink: 0;
+    margin-right: 4px;
+    animation: runningTaskPulse 2s infinite ease-in-out;
+}
+
+@keyframes runningTaskPulse {
+    0%, 100% { opacity: 0.95; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.85); }
+}
+
+.dock-kill-task-btn:hover {
+    color: var(--error) !important;
+    background: var(--pastel-red-bg) !important;
+}
+
+.dock-kill-all-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    background: transparent;
+    color: var(--text-secondary);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    user-select: none;
+    outline: none;
+}
+
+.dock-kill-all-btn:hover:not(:disabled) {
+    color: var(--error);
+    border-color: var(--error);
+    background: var(--pastel-red-bg);
+}
+
+.dock-kill-all-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.dock-tab-btn.has-running-tasks {
+    color: var(--text-primary);
+}
+
+.dock-tab-btn.has-running-tasks .dock-tab-badge {
+    background: var(--surface-2);
+    color: var(--text-secondary);
+}
+
+.dock-tab-btn.has-running-tasks:hover .dock-tab-badge,
+.dock-tab-btn.has-running-tasks.is-active .dock-tab-badge {
+    color: var(--text-primary);
+    background: var(--hover-3, var(--hover));
+}
+
+.dock-tab-timer {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    letter-spacing: -0.01em;
+    margin-left: 2px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.dock-tab-btn.has-running-tasks:hover .dock-tab-timer,
+.dock-tab-btn.has-running-tasks.is-active .dock-tab-timer {
+    color: var(--text-secondary);
+}
+
+.dock-tasks-header-timer {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    letter-spacing: -0.01em;
+    margin-left: 4px;
+}

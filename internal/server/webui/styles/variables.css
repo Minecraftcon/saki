@@ -1,0 +1,571 @@
+/* =========================================================
+   VARIABLES & KEYFRAMES - MULTIAI THEME ENGINE
+   ========================================================= */
+
+/* ── 1. Dark Theme (Default / Obsidian) ─────────────────── */
+:root,
+:root[data-theme="dark"] {
+    /* Structural */
+    --ui-scale: 1;
+    --panel-width: min(88vw, 336px);
+    --panel-ease: cubic-bezier(0.2, 0.9, 0.3, 1);
+    --panel-speed: 0.32s;
+    --composer-height: 52px;
+    --term-panel-height: 280px;
+    --term-panel-width: 420px;
+    --viewer-sidebar-width: 260px;
+    --right-panel-width: 480px;
+    --img-ar: 16 / 9;
+
+    /* Typography */
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+
+    /* Semantic Surface & Background */
+    --bg: #0f0f0f;
+    --bg-alt: #141414;
+    --surface: #1a1a1a;
+    --surface-2: #212121;
+    --surface-3: #2a2a2a;
+    --card-bg: #161618;
+    --input-bg: #1a1a1c;
+    --code-bg: #161618;
+    --bubble-bg: #262626;
+    --bubble-user-bg: #2c2c2e;
+    --modal-bg: #121214;
+
+    /* Aliases */
+    --bg-primary: var(--bg);
+    --bg-secondary: var(--surface);
+    --bg-tertiary: var(--surface-3);
+    --bg-surface: var(--surface);
+    --bg-surface-hover: var(--hover);
+    --bg-surface-secondary: var(--surface-2);
+    --bg-accent-subtle: var(--accent-subtle);
+    --bg-code: var(--code-bg);
+    --surface-1: var(--surface);
+
+    /* Borders */
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --border-subtle: rgba(255, 255, 255, 0.05);
+    --border-hover: var(--border-strong);
+
+    /* Text & Foregrounds */
+    --text-primary: #f2f2f2;
+    --text-secondary: #9ca3af;
+    --text-tertiary: #6b7280;
+    --text-muted: rgba(255, 255, 255, 0.32);
+    --text-accent: var(--accent);
+    --text-code: var(--text-primary);
+    --text-success: var(--success);
+
+    /* Accent & Interactions */
+    --accent: #3b82f6;
+    --accent-hover: #60a5fa;
+    --accent-subtle: rgba(59, 130, 246, 0.12);
+    --accent-muted: rgba(59, 130, 246, 0.22);
+    --accent-mid: rgba(59, 130, 246, 0.38);
+    --accent-primary: var(--accent);
+
+    /* Button specific tokens */
+    --send-btn-bg: var(--accent);
+    --send-btn-fg: #09090b;
+
+    /* States & Overlays */
+    --hover: rgba(255, 255, 255, 0.05);
+    --hover-2: rgba(255, 255, 255, 0.08);
+    --hover-3: rgba(255, 255, 255, 0.12);
+    --active: rgba(255, 255, 255, 0.14);
+    --scrim: rgba(0, 0, 0, 0.65);
+    --scrim-strong: rgba(0, 0, 0, 0.82);
+    --overlay: rgba(15, 15, 15, 0.94);
+
+    /* Scrollbars & Shadows */
+    --scrollbar: rgba(255, 255, 255, 0.15);
+    --scrollbar-hover: rgba(255, 255, 255, 0.28);
+    --shadow: rgba(0, 0, 0, 0.45);
+    --shadow-strong: rgba(0, 0, 0, 0.75);
+
+    /* Status */
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --error: #ef4444;
+    --danger: var(--error);
+
+    /* Spot Pastels */
+    --pastel-red-bg: rgba(239, 68, 68, 0.15);
+    --pastel-red-text: #fca5a5;
+    --pastel-blue-bg: rgba(56, 189, 248, 0.15);
+    --pastel-blue-text: #7dd3fc;
+    --pastel-green-bg: rgba(34, 197, 94, 0.15);
+    --pastel-green-text: #86efac;
+    --pastel-yellow-bg: rgba(245, 158, 11, 0.15);
+    --pastel-yellow-text: #fde68a;
+    --pastel-red: #FDEBEC;
+    --pastel-red-fg: #9F2F2D;
+    --pastel-blue: #E1F3FE;
+    --pastel-blue-fg: #1F6C9F;
+    --pastel-green: #EDF3EC;
+    --pastel-green-fg: #346538;
+    --pastel-yellow: #FBF3DB;
+    --pastel-yellow-fg: #956400;
+
+    /* Custom Theme Overrides (defaults) */
+    --custom-accent: #3b82f6;
+    --custom-accent-hover: #60a5fa;
+    --custom-accent-subtle: rgba(59, 130, 246, 0.12);
+    --custom-accent-muted: rgba(59, 130, 246, 0.22);
+    --custom-accent-mid: rgba(59, 130, 246, 0.38);
+    --custom-bg: #0f0f0f;
+    --custom-bg-alt: #141414;
+    --custom-surface: #161618;
+    --custom-border: rgba(59, 130, 246, 0.14);
+    --custom-border-strong: rgba(59, 130, 246, 0.28);
+    --custom-border-subtle: rgba(59, 130, 246, 0.07);
+    --custom-send-bg: var(--accent);
+    --custom-send-fg: #ffffff;
+
+    color-scheme: dark;
+}
+
+/* ── 2. Midnight OLED (Pitch Black #000000) ─────────────────── */
+:root[data-theme="midnight"] {
+    --bg: #000000;
+    --bg-alt: #060606;
+    --surface: #0c0c0e;
+    --surface-2: #121214;
+    --surface-3: #18181b;
+    --card-bg: #0a0a0c;
+    --input-bg: #0d0d0f;
+    --code-bg: #08080a;
+    --bubble-bg: #1a1a1d;
+    --bubble-user-bg: #1e1e22;
+    --modal-bg: #070708;
+
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --border-subtle: rgba(255, 255, 255, 0.04);
+
+    --text-primary: #f8fafc;
+    --text-secondary: #94a3b8;
+    --text-tertiary: #64748b;
+    --text-muted: rgba(255, 255, 255, 0.28);
+
+    --accent: #38bdf8;
+    --accent-hover: #7dd3fc;
+    --accent-subtle: rgba(56, 189, 248, 0.10);
+    --accent-muted: rgba(56, 189, 248, 0.20);
+    --accent-mid: rgba(56, 189, 248, 0.35);
+
+    --send-btn-bg: #f8fafc;
+    --send-btn-fg: #000000;
+
+    --hover: rgba(255, 255, 255, 0.04);
+    --hover-2: rgba(255, 255, 255, 0.07);
+    --hover-3: rgba(255, 255, 255, 0.10);
+    --active: rgba(255, 255, 255, 0.13);
+    --scrim: rgba(0, 0, 0, 0.82);
+    --scrim-strong: rgba(0, 0, 0, 0.92);
+    --overlay: rgba(0, 0, 0, 0.96);
+
+    --scrollbar: rgba(255, 255, 255, 0.12);
+    --scrollbar-hover: rgba(255, 255, 255, 0.24);
+    --shadow: rgba(0, 0, 0, 0.8);
+    --shadow-strong: rgba(0, 0, 0, 0.95);
+
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --error: #ef4444;
+
+
+    color-scheme: dark;
+}
+
+/* ── 3. Light Theme (Warm, Clean Editorial) ─────────────────── */
+:root[data-theme="light"] {
+    --bg: #f8f9fa;
+    --bg-alt: #f0f2f5;
+    --surface: #ffffff;
+    --surface-2: #f1f3f6;
+    --surface-3: #e5e7eb;
+    --card-bg: #ffffff;
+    --input-bg: #ffffff;
+    --code-bg: #f6f8fa;
+    --bubble-bg: #f1f3f6;
+    --bubble-user-bg: #e2e8f0;
+    --modal-bg: #ffffff;
+
+    /* Aliases */
+    --bg-primary: var(--bg);
+    --bg-secondary: var(--surface);
+    --bg-tertiary: var(--surface-2);
+    --bg-surface: var(--surface);
+    --bg-surface-hover: var(--hover);
+    --bg-surface-secondary: var(--surface-2);
+    --bg-accent-subtle: var(--accent-subtle);
+    --bg-code: var(--code-bg);
+    --surface-1: var(--surface);
+    --border-hover: var(--border-strong);
+    --text-accent: var(--accent);
+    --text-code: var(--text-primary);
+
+    --border: rgba(0, 0, 0, 0.10);
+    --border-strong: rgba(0, 0, 0, 0.20);
+    --border-subtle: rgba(0, 0, 0, 0.06);
+
+    --text-primary: #09090b;
+    --text-secondary: #27272a;
+    --text-tertiary: #52525b;
+    --text-muted: rgba(9, 9, 11, 0.45);
+
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-subtle: rgba(37, 99, 235, 0.08);
+    --accent-muted: rgba(37, 99, 235, 0.16);
+    --accent-mid: rgba(37, 99, 235, 0.30);
+
+    --send-btn-bg: #09090b;
+    --send-btn-fg: #ffffff;
+
+    --hover: rgba(0, 0, 0, 0.04);
+    --hover-2: rgba(0, 0, 0, 0.07);
+    --hover-3: rgba(0, 0, 0, 0.11);
+    --active: rgba(0, 0, 0, 0.14);
+    --scrim: rgba(0, 0, 0, 0.36);
+    --scrim-strong: rgba(0, 0, 0, 0.55);
+    --overlay: rgba(255, 255, 255, 0.98);
+
+    --scrollbar: rgba(0, 0, 0, 0.20);
+    --scrollbar-hover: rgba(0, 0, 0, 0.38);
+    --shadow: rgba(0, 0, 0, 0.07);
+    --shadow-strong: rgba(0, 0, 0, 0.14);
+
+    --success: #16a34a;
+    --warning: #d97706;
+    --error: #dc2626;
+
+    /* Spot Pastels (Minimalist UI Palette) */
+    --pastel-red-bg: #FDEBEC;
+    --pastel-red-text: #9F2F2D;
+    --pastel-blue-bg: #E1F3FE;
+    --pastel-blue-text: #1F6C9F;
+    --pastel-green-bg: #EDF3EC;
+    --pastel-green-text: #346538;
+    --pastel-yellow-bg: #FBF3DB;
+    --pastel-yellow-text: #956400;
+
+    color-scheme: light;
+}
+
+/* ── 4. System Default (Follow OS prefers-color-scheme) ─────── */
+@media (prefers-color-scheme: light) {
+    :root[data-theme="system"] {
+        --bg: #f8f9fa;
+        --bg-alt: #f0f2f5;
+        --surface: #ffffff;
+        --surface-2: #f1f3f6;
+        --surface-3: #e5e7eb;
+        --card-bg: #ffffff;
+        --input-bg: #ffffff;
+        --code-bg: #f6f8fa;
+        --bubble-bg: #f1f3f6;
+        --bubble-user-bg: #e2e8f0;
+        --modal-bg: #ffffff;
+
+    /* Aliases */
+    --bg-primary: var(--bg);
+    --bg-secondary: var(--surface);
+    --bg-tertiary: var(--surface-2);
+    --bg-surface: var(--surface);
+    --bg-surface-hover: var(--hover);
+    --bg-surface-secondary: var(--surface-2);
+    --bg-accent-subtle: var(--accent-subtle);
+    --bg-code: var(--code-bg);
+    --surface-1: var(--surface);
+    --border-hover: var(--border-strong);
+    --text-accent: var(--accent);
+    --text-code: var(--text-primary);
+
+        --border: rgba(0, 0, 0, 0.10);
+        --border-strong: rgba(0, 0, 0, 0.20);
+        --border-subtle: rgba(0, 0, 0, 0.06);
+
+        --text-primary: #09090b;
+        --text-secondary: #27272a;
+        --text-tertiary: #52525b;
+        --text-muted: rgba(9, 9, 11, 0.45);
+
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --accent-subtle: rgba(37, 99, 235, 0.08);
+        --accent-muted: rgba(37, 99, 235, 0.16);
+        --accent-mid: rgba(37, 99, 235, 0.30);
+
+        --send-btn-bg: #0f172a;
+        --send-btn-fg: #ffffff;
+
+        --hover: rgba(0, 0, 0, 0.04);
+        --hover-2: rgba(0, 0, 0, 0.07);
+        --hover-3: rgba(0, 0, 0, 0.11);
+        --active: rgba(0, 0, 0, 0.14);
+        --scrim: rgba(0, 0, 0, 0.36);
+        --scrim-strong: rgba(0, 0, 0, 0.55);
+        --overlay: rgba(255, 255, 255, 0.98);
+
+        --scrollbar: rgba(0, 0, 0, 0.20);
+        --scrollbar-hover: rgba(0, 0, 0, 0.38);
+        --shadow: rgba(0, 0, 0, 0.07);
+        --shadow-strong: rgba(0, 0, 0, 0.14);
+
+        --success: #16a34a;
+        --warning: #d97706;
+        --error: #dc2626;
+
+        /* Spot Pastels */
+        --pastel-red-bg: #FDEBEC;
+        --pastel-red-text: #9F2F2D;
+        --pastel-blue-bg: #E1F3FE;
+        --pastel-blue-text: #1F6C9F;
+        --pastel-green-bg: #EDF3EC;
+        --pastel-green-text: #346538;
+        --pastel-yellow-bg: #FBF3DB;
+        --pastel-yellow-text: #956400;
+
+        color-scheme: light;
+    }
+}
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes popIn {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes blink {
+
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0;
+    }
+}
+
+@keyframes spin {
+    0% {
+        transform: rotate(0deg);
+    }
+
+    100% {
+        transform: rotate(360deg);
+    }
+}
+
+@keyframes ctxFadeIn {
+    from {
+        opacity: 0;
+        transform: scale(0.96);
+    }
+
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+@keyframes mobileActionsIn {
+    from {
+        opacity: 0;
+        transform: translateY(-3px) scale(0.96);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+/* =========================================================
+   ACCENT SYSTEM (3 Clean Palettes: Blue, Sage, Warm)
+   Controls --accent, --accent-hover, --accent-subtle, etc.
+   ========================================================= */
+
+/* 1. Ocean Blue (Default) */
+:root[data-accent="blue"],
+:root:not([data-accent]) {
+    --accent: #3b82f6;
+    --accent-hover: #60a5fa;
+    --accent-subtle: rgba(59, 130, 246, 0.12);
+    --accent-muted: rgba(59, 130, 246, 0.22);
+    --accent-mid: rgba(59, 130, 246, 0.38);
+    --border: rgba(59, 130, 246, 0.14);
+    --border-strong: rgba(59, 130, 246, 0.28);
+    --border-subtle: rgba(59, 130, 246, 0.07);
+    --send-btn-bg: #3b82f6;
+    --send-btn-fg: #ffffff;
+    --stat-add: #60a5fa;
+    --stat-del: rgba(255, 255, 255, 0.45);
+}
+
+:root[data-theme="midnight"][data-accent="blue"],
+:root[data-theme="midnight"]:not([data-accent]) {
+    --accent: #38bdf8;
+    --accent-hover: #7dd3fc;
+    --accent-subtle: rgba(56, 189, 248, 0.10);
+    --accent-muted: rgba(56, 189, 248, 0.20);
+    --accent-mid: rgba(56, 189, 248, 0.35);
+    --border: rgba(56, 189, 248, 0.12);
+    --border-strong: rgba(56, 189, 248, 0.24);
+    --border-subtle: rgba(56, 189, 248, 0.06);
+    --send-btn-bg: #38bdf8;
+    --send-btn-fg: #000000;
+    --stat-add: #38bdf8;
+    --stat-del: rgba(255, 255, 255, 0.4);
+}
+
+:root[data-theme="light"][data-accent="blue"] {
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-subtle: rgba(37, 99, 235, 0.08);
+    --accent-muted: rgba(37, 99, 235, 0.16);
+    --accent-mid: rgba(37, 99, 235, 0.30);
+    --border: rgba(37, 99, 235, 0.14);
+    --border-strong: rgba(37, 99, 235, 0.28);
+    --border-subtle: rgba(37, 99, 235, 0.06);
+    --send-btn-bg: #2563eb;
+    --send-btn-fg: #ffffff;
+    --stat-add: #2563eb;
+    --stat-del: rgba(0, 0, 0, 0.45);
+}
+
+/* 2. Sage Green (Botanical / Forest Sage) */
+:root[data-accent="sage"] {
+    --accent: #4ade80;
+    --accent-hover: #86efac;
+    --accent-subtle: rgba(74, 222, 128, 0.12);
+    --accent-muted: rgba(74, 222, 128, 0.22);
+    --accent-mid: rgba(74, 222, 128, 0.38);
+    --border: rgba(74, 222, 128, 0.14);
+    --border-strong: rgba(74, 222, 128, 0.28);
+    --border-subtle: rgba(74, 222, 128, 0.07);
+    --send-btn-bg: #4ade80;
+    --send-btn-fg: #09090b;
+    --stat-add: #4ade80;
+    --stat-del: rgba(255, 255, 255, 0.45);
+}
+
+:root[data-theme="midnight"][data-accent="sage"] {
+    --accent: #4ade80;
+    --accent-hover: #86efac;
+    --accent-subtle: rgba(74, 222, 128, 0.10);
+    --accent-muted: rgba(74, 222, 128, 0.20);
+    --accent-mid: rgba(74, 222, 128, 0.35);
+    --border: rgba(74, 222, 128, 0.12);
+    --border-strong: rgba(74, 222, 128, 0.24);
+    --border-subtle: rgba(74, 222, 128, 0.06);
+    --send-btn-bg: #4ade80;
+    --send-btn-fg: #000000;
+    --stat-add: #4ade80;
+    --stat-del: rgba(255, 255, 255, 0.4);
+}
+
+:root[data-theme="light"][data-accent="sage"] {
+    --accent: #16a34a;
+    --accent-hover: #15803d;
+    --accent-subtle: rgba(22, 163, 74, 0.08);
+    --accent-muted: rgba(22, 163, 74, 0.16);
+    --accent-mid: rgba(22, 163, 74, 0.30);
+    --border: rgba(22, 163, 74, 0.14);
+    --border-strong: rgba(22, 163, 74, 0.28);
+    --border-subtle: rgba(22, 163, 74, 0.06);
+    --send-btn-bg: #16a34a;
+    --send-btn-fg: #ffffff;
+    --stat-add: #16a34a;
+    --stat-del: rgba(0, 0, 0, 0.45);
+}
+
+/* 3. Monochrome Warm (Zinc / Warm Neutral) */
+:root[data-accent="warm"] {
+    --accent: #e4e4e7;
+    --accent-hover: #ffffff;
+    --accent-subtle: rgba(255, 255, 255, 0.08);
+    --accent-muted: rgba(255, 255, 255, 0.16);
+    --accent-mid: rgba(255, 255, 255, 0.28);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --border-subtle: rgba(255, 255, 255, 0.05);
+    --send-btn-bg: #f4f4f5;
+    --send-btn-fg: #09090b;
+    --stat-add: #e4e4e7;
+    --stat-del: rgba(255, 255, 255, 0.45);
+}
+
+:root[data-theme="midnight"][data-accent="warm"] {
+    --accent: #f4f4f5;
+    --accent-hover: #ffffff;
+    --accent-subtle: rgba(255, 255, 255, 0.07);
+    --accent-muted: rgba(255, 255, 255, 0.15);
+    --accent-mid: rgba(255, 255, 255, 0.25);
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --border-subtle: rgba(255, 255, 255, 0.04);
+    --send-btn-bg: #f8fafc;
+    --send-btn-fg: #000000;
+    --stat-add: #f4f4f5;
+    --stat-del: rgba(255, 255, 255, 0.4);
+}
+
+:root[data-theme="light"][data-accent="warm"] {
+    --accent: #18181b;
+    --accent-hover: #09090b;
+    --accent-subtle: rgba(0, 0, 0, 0.06);
+    --accent-muted: rgba(0, 0, 0, 0.12);
+    --accent-mid: rgba(0, 0, 0, 0.24);
+    --border: rgba(0, 0, 0, 0.10);
+    --border-strong: rgba(0, 0, 0, 0.20);
+    --border-subtle: rgba(0, 0, 0, 0.06);
+    --send-btn-bg: #09090b;
+    --send-btn-fg: #ffffff;
+    --stat-add: #18181b;
+    --stat-del: rgba(0, 0, 0, 0.45);
+}
+
+/* 4. Custom User Created Accent (Live dynamic overrides) */
+:root[data-accent="custom"] {
+    --accent: var(--custom-accent, #3b82f6);
+    --accent-hover: var(--custom-accent-hover, #60a5fa);
+    --accent-subtle: var(--custom-accent-subtle, rgba(59, 130, 246, 0.12));
+    --accent-muted: var(--custom-accent-muted, rgba(59, 130, 246, 0.22));
+    --accent-mid: var(--custom-accent-mid, rgba(59, 130, 246, 0.38));
+    --bg: var(--custom-bg, #0f0f0f);
+    --bg-alt: var(--custom-bg-alt, #141414);
+    --surface: var(--custom-surface, #161618);
+    --card-bg: var(--custom-surface, #161618);
+    --modal-bg: var(--custom-surface, #161618);
+    --border: var(--custom-border, rgba(59, 130, 246, 0.14));
+    --border-strong: var(--custom-border-strong, rgba(59, 130, 246, 0.28));
+    --border-subtle: var(--custom-border-subtle, rgba(59, 130, 246, 0.07));
+    --send-btn-bg: var(--custom-send-bg, var(--accent));
+    --send-btn-fg: var(--custom-send-fg, #ffffff);
+    --stat-add: var(--accent);
+    --stat-del: rgba(255, 255, 255, 0.45);
+}

@@ -100,6 +100,26 @@ func (ap *app) appendRaw(s string) {
 	}
 	ap.partsGen++
 	ap.partsApproxLen += len(s)
+	ap.trimPartsIfNeeded()
+}
+
+func (ap *app) trimPartsIfNeeded() {
+	const maxPartsBytes = 512 * 1024
+	const keepBytes = 256 * 1024
+	const minKeepParts = 50
+	if ap.partsApproxLen <= maxPartsBytes || len(ap.parts) <= minKeepParts {
+		return
+	}
+	cut := 0
+	for cut < len(ap.parts)-minKeepParts && ap.partsApproxLen > keepBytes {
+		p := ap.parts[cut]
+		sz := len(p.raw) + len(p.text) + len(p.result) + len(p.cacheVal)
+		ap.partsApproxLen -= sz
+		cut++
+	}
+	if cut > 0 {
+		ap.parts = append([]*part(nil), ap.parts[cut:]...)
+	}
 }
 
 func (ap *app) appendPart(p *part) {
