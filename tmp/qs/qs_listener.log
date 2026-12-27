@@ -1,0 +1,226 @@
+listener started 15:09:33.749
+=== 15:09:33.787 ===
+Total frames rendered: 271040
+Janky frames: 10684 (3.94%)
+Janky frames (legacy): 20237 (7.47%)
+Number Missed Vsync: 3968
+Number Slow UI thread: 7803
+Number Frame deadline missed: 10684
+Number Frame deadline missed (legacy): 10696
+-- SF --
+        Total missed frame count: 1169919
+        HWC missed frame count: 1169611
+        GPU missed frame count: 527085
+=== 15:09:34.617 ===
+Total frames rendered: 271063
+Janky frames: 10686 (3.94%)
+Janky frames (legacy): 20247 (7.47%)
+Number Missed Vsync: 3969
+Number Slow UI thread: 7803
+Number Frame deadline missed: 10686
+Number Frame deadline missed (legacy): 10698
+-- SF --
+        Total missed frame count: 1169955
+        HWC missed frame count: 1169647
+        GPU missed frame count: 527121
+=== 15:09:35.368 ===
+Total frames rendered: 271063
+Janky frames: 10686 (3.94%)
+Janky frames (legacy): 20247 (7.47%)
+Number Missed Vsync: 3969
+Number Slow UI thread: 7803
+Number Frame deadline missed: 10686
+Number Frame deadline missed (legacy): 10698
+-- SF --
+        Total missed frame count: 1169965
+        HWC missed frame count: 1169657
+        GPU missed frame count: 527131
+=== 15:09:36.112 ===
+Total frames rendered: 271070
+Janky frames: 10688 (3.94%)
+Janky frames (legacy): 20249 (7.47%)
+Number Missed Vsync: 3970
+Number Slow UI thread: 7804
+Number Frame deadline missed: 10688
+Number Frame deadline missed (legacy): 10700
+-- SF --
+        Total missed frame count: 1169992
+        HWC missed frame count: 1169684
+        GPU missed frame count: 527158
+=== 15:09:36.983 ===
+Total frames rendered: 271070
+Janky frames: 10688 (3.94%)
+Janky frames (legacy): 20249 (7.47%)
+Number Missed Vsync: 3970
+Number Slow UI thread: 7804
+Number Frame deadline missed: 10688
+Number Frame deadline missed (legacy): 10700
+-- SF --
+        Total missed frame count: 1170010
+        HWC missed frame count: 1169702
+        GPU missed frame count: 527176
+=== 15:09:37.988 ===
+Total frames rendered: 271070
+Janky frames: 10688 (3.94%)
+Janky frames (legacy): 20249 (7.47%)
+Number Missed Vsync: 3970
+Number Slow UI thread: 7804
+Number Frame deadline missed: 10688
+Number Frame deadline missed (legacy): 10700
+-- SF --
+        Total missed frame count: 1170034
+        HWC missed frame count: 1169726
+        GPU missed frame count: 527200
+=== 15:09:38.991 ===
+Total frames rendered: 271070
+Janky frames: 10688 (3.94%)
+Janky frames (legacy): 20249 (7.47%)
+Number Missed Vsync: 3970
+Number Slow UI thread: 7804
+Number Frame deadline missed: 10688
+Number Frame deadline missed (legacy): 10700
+-- SF --
+        Total missed frame count: 1170069
+        HWC missed frame count: 1169761
+        GPU missed frame count: 527235
+=== 15:09:40.074 ===
+Total frames rendered: 271072
+Janky frames: 10690 (3.94%)
+Janky frames (legacy): 20251 (7.47%)
+Number Missed Vsync: 3972
+Number Slow UI thread: 7806
+Number Frame deadline missed: 10690
+Number Frame deadline missed (legacy): 10702
+-- SF --
+        Total missed frame count: 1170110
+        HWC missed frame count: 1169802
+        GPU missed frame count: 527276
+=== 15:09:41.196 ===
+Total frames rendered: 271075
+Janky frames: 10693 (3.94%)
+Janky frames (legacy): 20254 (7.47%)
+Number Missed Vsync: 3975
+Number Slow UI thread: 7809
+Number Frame deadline missed: 10693
+Number Frame deadline missed (legacy): 10705
+-- SF --
+        Total missed frame count: 1170121
+        HWC missed frame count: 1169813
+        GPU missed frame count: 527285
+=== 15:09:42.340 ===
+Total frames rendered: 271086
+Janky frames: 10695 (3.95%)
+Janky frames (legacy): 20256 (7.47%)
+Number Missed Vsync: 3975
+Number Slow UI thread: 7810
+Number Frame deadline missed: 10695
+Number Frame deadline missed (legacy): 10707
+-- SF --
+        Total missed frame count: 1170161
+        HWC missed frame count: 1169853
+        GPU missed frame count: 527314
+=== 15:09:43.416 ===
+Total frames rendered: 271088
+Janky frames: 10696 (3.95%)
+Janky frames (legacy): 20257 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7811
+Number Frame deadline missed: 10696
+Number Frame deadline missed (legacy): 10708
+-- SF --
+        Total missed frame count: 1170167
+        HWC missed frame count: 1169859
+        GPU missed frame count: 527320
+=== 15:09:44.469 ===
+Total frames rendered: 271088
+Janky frames: 10696 (3.95%)
+Janky frames (legacy): 20257 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7811
+Number Frame deadline missed: 10696
+Number Frame deadline missed (legacy): 10708
+-- SF --
+        Total missed frame count: 1170179
+        HWC missed frame count: 1169871
+        GPU missed frame count: 527330
+=== 15:09:45.574 ===
+Total frames rendered: 271105
+Janky frames: 10697 (3.95%)
+Janky frames (legacy): 20258 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7812
+Number Frame deadline missed: 10697
+Number Frame deadline missed (legacy): 10709
+-- SF --
+        Total missed frame count: 1170195
+        HWC missed frame count: 1169887
+        GPU missed frame count: 527343
+=== 15:09:46.719 ===
+Total frames rendered: 271105
+Janky frames: 10697 (3.95%)
+Janky frames (legacy): 20258 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7812
+Number Frame deadline missed: 10697
+Number Frame deadline missed (legacy): 10709
+-- SF --
+        Total missed frame count: 1170232
+        HWC missed frame count: 1169924
+        GPU missed frame count: 527343
+=== 15:09:47.924 ===
+Total frames rendered: 271113
+Janky frames: 10697 (3.95%)
+Janky frames (legacy): 20259 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7812
+Number Frame deadline missed: 10697
+Number Frame deadline missed (legacy): 10710
+-- SF --
+        Total missed frame count: 1170299
+        HWC missed frame count: 1169991
+        GPU missed frame count: 527362
+=== 15:09:49.048 ===
+Total frames rendered: 271114
+Janky frames: 10698 (3.95%)
+Janky frames (legacy): 20260 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7812
+Number Frame deadline missed: 10698
+Number Frame deadline missed (legacy): 10711
+-- SF --
+        Total missed frame count: 1170339
+        HWC missed frame count: 1170031
+        GPU missed frame count: 527379
+=== 15:09:50.346 ===
+Total frames rendered: 271114
+Janky frames: 10698 (3.95%)
+Janky frames (legacy): 20260 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7812
+Number Frame deadline missed: 10698
+Number Frame deadline missed (legacy): 10711
+-- SF --
+        Total missed frame count: 1170343
+        HWC missed frame count: 1170035
+        GPU missed frame count: 527379
+=== 15:09:51.544 ===
+Total frames rendered: 271114
+Janky frames: 10698 (3.95%)
+Janky frames (legacy): 20260 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7812
+Number Frame deadline missed: 10698
+Number Frame deadline missed (legacy): 10711
+-- SF --
+        Total missed frame count: 1170350
+        HWC missed frame count: 1170042
+        GPU missed frame count: 527384
+=== 15:09:52.626 ===
+Total frames rendered: 271114
+Janky frames: 10698 (3.95%)
+Janky frames (legacy): 20260 (7.47%)
+Number Missed Vsync: 3976
+Number Slow UI thread: 7812
+Number Frame deadline missed: 10698
+Number Frame deadline missed (legacy): 10711
+-- SF --

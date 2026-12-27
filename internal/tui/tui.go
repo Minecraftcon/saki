@@ -331,7 +331,7 @@ func Run(ctx context.Context, opts Options) error {
 			fmt.Sprintf("%sSession:%s %s", exitApp.theme.Bold, reset, sessName),
 			fmt.Sprintf("%sModel:%s   %s%s%s", exitApp.theme.Dim, reset, exitApp.theme.Dim, exitApp.activeModelName(), reset),
 			fmt.Sprintf("%sID:%s      %s%s%s", exitApp.theme.Dim, reset, exitApp.theme.Dim, exitApp.sessionID, reset),
-			fmt.Sprintf("%sResume:%s  %ssaki --resume %s%s", exitApp.theme.Dim, reset, exitApp.theme.Dim, exitApp.sessionID, reset),
+			fmt.Sprintf("%sResume:%s  %ssaki --continue %s%s", exitApp.theme.Dim, reset, exitApp.theme.Dim, exitApp.sessionID, reset),
 		}
 		fmt.Print("\n" + components.RenderBanner(exitApp.theme, w, info) + "\n")
 	}()
