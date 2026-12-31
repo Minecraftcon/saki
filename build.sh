@@ -144,6 +144,14 @@ build_one() {
     if [ "$arch" = "arm" ] && [ -z "${CGO_ENABLED:-}" ]; then
         cgo=1
     fi
+    if [ "$IS_TERMUX" -eq 1 ] && [ "$os" = "$HOST_GOOS" ] && [ -z "${CGO_ENABLED:-}" ]; then
+        if command -v clang >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; then
+            cgo=1
+            if [ -z "${CC:-}" ] && command -v clang >/dev/null 2>&1; then
+                export CC=clang
+            fi
+        fi
+    fi
     echo "Building $out (GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo${arm:+ GOARM=$arm}${vcs_flag:+ $vcs_flag}${tags_flag:+ $tags_flag})..."
 
     # shellcheck disable=SC2086
