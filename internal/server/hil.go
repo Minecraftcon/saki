@@ -62,9 +62,10 @@ func (s *Server) hilApprover(ctx context.Context, absPath string) target.Outside
 	}()
 
 	if !s.agent.EmitSessionEvent(sessID, agent.Event{
-		Type:     "hil_request",
-		ToolName: reqID,
-		Content:  absPath,
+		Type:       "hil_request",
+		ToolName:   reqID,
+		Content:    absPath,
+		ToolResult: target.WritePreviewFromContext(ctx),
 	}) {
 		return target.DenyOutsideOnce
 	}

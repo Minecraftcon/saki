@@ -374,6 +374,81 @@ func (l *LocalTarget) decideOutsideWrite(ctx context.Context, abs string) Outsid
 	return dec
 }
 
+type writePreviewCtxKey struct{}
+
+// WithWritePreview attaches a compact diff preview for HIL approval prompts.
+func WithWritePreview(ctx context.Context, preview string) context.Context {
+	return context.WithValue(ctx, writePreviewCtxKey{}, preview)
+}
+
+// WritePreviewFromContext returns any attached HIL write preview from ctx.
+func WritePreviewFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(writePreviewCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func formatWriteFilePreview(absPath, content string) string {
+	var out []string
+	if old, err := os.ReadFile(absPath); err == nil {
+		oldLines := strings.Split(strings.TrimRight(string(old), "\n"), "\n")
+		for i, l := range oldLines {
+			if i >= 6 {
+				out = append(out, "···")
+				break
+			}
+			out = append(out, fmt.Sprintf("- %3d | %s", i+1, l))
+		}
+	}
+	newLines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	for i, l := range newLines {
+		if i >= 12 {
+			out = append(out, fmt.Sprintf("··· (+%d more lines)", len(newLines)-i))
+			break
+		}
+		out = append(out, fmt.Sprintf("+ %3d | %s", i+1, l))
+	}
+	return strings.Join(out, "\n")
+}
+
+func formatReplacementsPreview(absPath string, reps []ReplacementSpec) string {
+	var src string
+	if raw, err := os.ReadFile(absPath); err == nil {
+		src = string(raw)
+	}
+	var out []string
+	for i, r := range reps {
+		if i > 0 {
+			out = append(out, "···")
+		}
+		startLine := 1
+		if src != "" && r.Target != "" {
+			if idx := strings.Index(src, r.Target); idx >= 0 {
+				startLine = 1 + strings.Count(src[:idx], "\n")
+			}
+		}
+		for j, l := range strings.Split(strings.TrimRight(r.Target, "\n"), "\n") {
+			if j >= 6 {
+				out = append(out, "···")
+				break
+			}
+			out = append(out, fmt.Sprintf("- %3d | %s", startLine+j, l))
+		}
+		for j, l := range strings.Split(strings.TrimRight(r.Replacement, "\n"), "\n") {
+			if j >= 6 {
+				out = append(out, "···")
+				break
+			}
+			out = append(out, fmt.Sprintf("+ %3d | %s", startLine+j, l))
+		}
+		if len(out) >= 24 {
+			break
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 // resolveForWrite is resolve for mutating tools: inside the workspace it
 // behaves like resolve; outside, the write is allowed only when the
 // human-in-the-loop decision (persisted rule or live approver) allows it.
@@ -487,6 +562,9 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		if err := json.Unmarshal(args, &p); err != nil {
 			return "", err
 		}
+		if abs, aerr := l.absPath(p.Path); aerr == nil {
+			ctx = WithWritePreview(ctx, formatWriteFilePreview(abs, p.Content))
+		}
 		full, err := l.resolveForWrite(ctx, p.Path)
 		if err != nil {
 			return "", err
@@ -509,6 +587,9 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 		}
 		if len(p.Replacements) == 0 {
 			return "", fmt.Errorf("no replacements provided")
+		}
+		if abs, aerr := l.absPath(p.Path); aerr == nil {
+			ctx = WithWritePreview(ctx, formatReplacementsPreview(abs, p.Replacements))
 		}
 		full, err := l.resolveForWrite(ctx, p.Path)
 		if err != nil {

@@ -4,18 +4,23 @@
     let activeSessionId = localStorage.getItem("saki_session_id") || ("web-" + Date.now());
     localStorage.setItem("saki_session_id", activeSessionId);
 
-    function showHILPrompt(id, filePath) {
+    function showHILPrompt(id, filePath, preview) {
         if (!id || typeof document === "undefined") return;
         const overlay = document.createElement("div");
         overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.65);display:flex;align-items:center;justify-content:center;padding:16px;";
         const card = document.createElement("div");
-        card.style.cssText = "background:#161618;color:#f2f2f2;border:1px solid rgba(255,255,255,0.14);border-radius:12px;max-width:460px;width:100%;padding:18px;font-family:var(--font-sans,system-ui,sans-serif);";
+        card.style.cssText = "background:#161618;color:#f2f2f2;border:1px solid rgba(255,255,255,0.14);border-radius:12px;max-width:540px;width:100%;padding:18px;font-family:var(--font-sans,system-ui,sans-serif);";
         const title = document.createElement("div");
         title.style.cssText = "font-weight:600;font-size:15px;margin-bottom:8px;";
         title.textContent = "Outside workspace write";
         const pathEl = document.createElement("div");
-        pathEl.style.cssText = "font-family:var(--font-mono,monospace);font-size:12px;color:#b8b8c0;word-break:break-all;margin-bottom:14px;";
+        pathEl.style.cssText = "font-family:var(--font-mono,monospace);font-size:12px;color:#b8b8c0;word-break:break-all;margin-bottom:10px;";
         pathEl.textContent = filePath;
+        const pre = document.createElement("pre");
+        if (preview) {
+            pre.style.cssText = "background:#0e0e11;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px;font-family:var(--font-mono,monospace);font-size:12px;max-height:220px;overflow:auto;margin:0 0 14px;white-space:pre-wrap;color:#d6d6dc;";
+            pre.textContent = preview;
+        }
         const btns = document.createElement("div");
         btns.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;";
         const opts = [
@@ -42,6 +47,7 @@
         });
         card.appendChild(title);
         card.appendChild(pathEl);
+        if (preview) card.appendChild(pre);
         card.appendChild(btns);
         overlay.appendChild(card);
         document.body.appendChild(overlay);
@@ -181,7 +187,7 @@
                                 const chunk = { choices: [{ delta: { content: line } }] };
                                 controller.enqueue(encoder.encode("data: " + JSON.stringify(chunk) + "\n\n"));
                             } else if (ev.type === "hil_request") {
-                                showHILPrompt(ev.tool_name, ev.content || "");
+                                showHILPrompt(ev.tool_name, ev.content || "", ev.tool_result || "");
                             } else if (ev.type === "error" && ev.error) {
                                 const chunk = { choices: [{ delta: { content: "\n\n**Error:** " + ev.error + "\n" } }] };
                                 controller.enqueue(encoder.encode("data: " + JSON.stringify(chunk) + "\n\n"));

@@ -185,6 +185,7 @@ type ScreenView struct {
 	Screen       tcell.Screen
 	ScrollOffset int // 0 = pinned to bottom, >0 = lines scrolled up
 	BaseStyle    tcell.Style
+	DeferShow    bool // when true, caller flushes Screen.Show() after overlays
 
 	lastW       int
 	lastH       int
@@ -614,6 +615,8 @@ func (sv *ScreenView) render(transcript string, promptRows [][]StyledCell, extra
 	if cx < 0 {
 		cx = 0
 	}
-	s.ShowCursor(cx, cy)
-	s.Show()
+	if !sv.DeferShow {
+		s.ShowCursor(cx, cy)
+		s.Show()
+	}
 }

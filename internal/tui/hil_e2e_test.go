@@ -138,12 +138,12 @@ func TestRemoteHILEndToEnd(t *testing.T) {
 		}
 	}
 
-	if ap.activeQuick == nil {
-		t.Fatal("ap.activeQuick is nil after hil_request")
+	if ap.activePopup == nil {
+		t.Fatal("ap.activePopup is nil after hil_request")
 	}
 	ap.draw()
 
-	// Verify OutsideWriteQuickMenu actually rendered on the SimulationScreen.
+	// Verify PopupBubble rendered path and diff preview on the SimulationScreen.
 	var screenText strings.Builder
 	w, h := s.Size()
 	for y := 0; y < h; y++ {
@@ -156,16 +156,19 @@ func TestRemoteHILEndToEnd(t *testing.T) {
 		}
 		screenText.WriteByte('\n')
 	}
-	if !strings.Contains(screenText.String(), "Outside workspace write") {
-		t.Fatalf("screen missing Outside workspace write prompt:\n%s", screenText.String())
+	if !strings.Contains(screenText.String(), "Outside workspace write") || !strings.Contains(screenText.String(), "+   1 | hello") {
+		t.Fatalf("screen missing Outside workspace write popup/diff:\n%s", screenText.String())
 	}
 
-	// Simulate user pressing '2' (No / deny_once) on the quickmenu.
-	consumed, done := ap.activeQuick.HandleKey(tcell.NewEventKey(tcell.KeyRune, '2', tcell.ModNone))
-	if !consumed || !done {
-		t.Fatalf("expected key '2' to confirm, got consumed=%v done=%v", consumed, done)
+	// Simulate user pressing '2' (No / deny_once) on the popup.
+	act, done := ap.activePopup.HandleEvent(tcell.NewEventKey(tcell.KeyRune, '2', tcell.ModNone))
+	if !done || act != "deny_once" {
+		t.Fatalf("expected key '2' -> deny_once, got act=%q done=%v", act, done)
 	}
-	ap.activeQuick = nil
+	if ap.activePopup.OnAction != nil {
+		ap.activePopup.OnAction(act)
+	}
+	ap.activePopup = nil
 
 	select {
 	case err := <-doneCh:

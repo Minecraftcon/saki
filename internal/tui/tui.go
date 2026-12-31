@@ -280,6 +280,7 @@ type app struct {
 	pasteStart     int
 	pasteEnd       int
 	activeQuick    components.QuickMenu
+	activePopup    *components.PopupBubble
 	termPane       *components.TermPane
 	termList       []*termItem
 	nextTermID     int
@@ -296,9 +297,10 @@ type app struct {
 }
 
 type outsideAskRequest struct {
-	path  string
-	hilID string
-	resp  chan<- target.OutsideWriteDecision
+	path    string
+	hilID   string
+	preview string
+	resp    chan<- target.OutsideWriteDecision
 }
 
 // Run starts the tcell v2 terminal UI with alternate screen buffer, mouse scrollback, and natural inline flow.
@@ -588,6 +590,18 @@ func Run(ctx context.Context, opts Options) error {
 				}
 
 			case *tcell.EventMouse:
+				if ap.activePopup != nil {
+					if act, done := ap.activePopup.HandleEvent(e); done {
+						cb := ap.activePopup.OnAction
+						ap.activePopup = nil
+						ap.lastDrawKey = ""
+						if cb != nil {
+							cb(act)
+						}
+						ap.draw()
+					}
+					continue
+				}
 				btns := e.Buttons()
 				mx, my := e.Position()
 				if btns&tcell.WheelUp != 0 {
@@ -865,7 +879,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	case "task_done":
 		ap.appendTranscript(fmt.Sprintf("  %s·%s Task %s%s%s %s\n", ap.theme.Dim, reset, ap.theme.Accent, ev.ToolName, reset, ev.ToolResult))
 	case "hil_request":
-		ap.setOutsideWriteQuickMenu(outsideAskRequest{path: ev.Content, hilID: ev.ToolName})
+		ap.setOutsideWriteQuickMenu(outsideAskRequest{path: ev.Content, hilID: ev.ToolName, preview: ev.ToolResult})
 		ap.lastDrawKey = ""
 	case "retry":
 		ap.appendTranscript(fmt.Sprintf("%s%s: %s%s\n", dim, ev.Content, ev.Error, reset))
@@ -905,7 +919,9 @@ func (ap *app) drawFingerprint(w, h int) string {
 		termVer = ap.termPane.Version()
 	}
 	quickKey := ""
-	if ap.activeQuick != nil {
+	if ap.activePopup != nil {
+		quickKey = fmt.Sprintf("popup:%s:%d:%s", ap.activePopup.Title, ap.activePopup.Index, strings.Join(ap.activePopup.Body, "\n"))
+	} else if ap.activeQuick != nil {
 		quickKey = ap.activeQuick.Name()
 		if ow, ok := ap.activeQuick.(*components.OutsideWriteQuickMenu); ok {
 			quickKey = fmt.Sprintf("%s:%d:%s", quickKey, ow.Index, ow.Path)
@@ -1244,7 +1260,14 @@ func (ap *app) draw() {
 	}
 	addExtra(statusLineWithModel(ap.theme, cw, ap.activeModelName(), os.Getenv("TERM"), used, limit, ratio))
 
+	ap.sv.DeferShow = ap.activePopup != nil
 	ap.sv.RenderSplit(transcript, promptRows, extraRows, curRow, curCol, termCols, sideRows)
+	ap.sv.DeferShow = false
+	if ap.activePopup != nil {
+		ap.activePopup.Draw(ap.sv.Screen, ap.theme)
+		ap.sv.Screen.HideCursor()
+		ap.sv.Screen.Show()
+	}
 	pY := ap.sv.LastPromptY()
 	ap.promptRegion = touchRegion{left: 0, right: cw, top: pY, bot: pY + len(promptRows)}
 	if termCols > 0 {
@@ -1277,6 +1300,19 @@ func isCtrlC(e *tcell.EventKey) bool {
 const hintWindow = 2 * time.Second
 
 func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agentDone chan<- error) bool {
+	if ap.activePopup != nil {
+		if act, done := ap.activePopup.HandleEvent(e); done {
+			cb := ap.activePopup.OnAction
+			ap.activePopup = nil
+			ap.lastDrawKey = ""
+			if cb != nil {
+				cb(act)
+			}
+		} else {
+			ap.lastDrawKey = ""
+		}
+		return false
+	}
 	if ap.activeQuick != nil {
 		if consumed, done := ap.activeQuick.HandleKey(e); consumed {
 			ap.lastDrawKey = ""
@@ -3223,11 +3259,27 @@ func (ap *app) activateProvider(chosenProv string, contextTokens int) {
 
 func (ap *app) setOutsideWriteQuickMenu(req outsideAskRequest) {
 	resp := req.resp
-	ap.activeQuick = &components.OutsideWriteQuickMenu{
-		Pos:   components.QuickMenuBelow,
-		Path:  req.path,
-		Index: 1, // safe default: No
-		OnAction: func(action string, q *components.OutsideWriteQuickMenu) {
+	body := []string{req.path}
+	if strings.TrimSpace(req.preview) != "" {
+		body = append(body, "")
+		body = append(body, strings.Split(req.preview, "\n")...)
+	}
+	ap.activePopup = &components.PopupBubble{
+		Title:    "Outside workspace write",
+		Body:     body,
+		Align:    components.AlignRight,
+		MaxWidth: 68,
+		Index:    1, // safe default: No
+		Buttons: []components.PopupButton{
+			{Label: "Yes", Action: "allow_once", Primary: true},
+			{Label: "No", Action: "deny_once"},
+			{Label: "Always allow", Action: "allow_always"},
+			{Label: "Always deny", Action: "deny_always"},
+		},
+		OnAction: func(action string) {
+			if action == "" {
+				action = "deny_once"
+			}
 			dec := target.OutsideWriteDecision(action)
 			label := action
 			for i, a := range components.OutsideWriteOptionActions {
@@ -3261,7 +3313,7 @@ func (ap *app) setOutsideWriteQuickMenu(req outsideAskRequest) {
 func (ap *app) requestOutsideApproval(ctx context.Context, absPath string) target.OutsideWriteDecision {
 	resp := make(chan target.OutsideWriteDecision, 1)
 	select {
-	case ap.outsideAsks <- outsideAskRequest{path: absPath, resp: resp}:
+	case ap.outsideAsks <- outsideAskRequest{path: absPath, preview: target.WritePreviewFromContext(ctx), resp: resp}:
 	case <-ctx.Done():
 		return target.DenyOutsideOnce
 	case <-ap.ctx.Done():
