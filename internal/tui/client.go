@@ -187,6 +187,10 @@ func (p *remotePTYClient) Close(id string) error {
 	return p.c.doJSON(ctx, http.MethodDelete, "/v1/pty/"+url.PathEscape(id), nil, nil)
 }
 
+func (c *remoteAPI) answerHIL(ctx context.Context, id, decision string) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/hil/"+url.PathEscape(id), map[string]string{"decision": decision}, nil)
+}
+
 func (c *remoteAPI) listSkills(ctx context.Context) ([]skills.Skill, error) {
 	var res struct {
 		Skills []skills.Skill `json:"skills"`

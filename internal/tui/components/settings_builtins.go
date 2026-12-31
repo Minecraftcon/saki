@@ -76,9 +76,9 @@ type webSettingsModule struct{}
 func (webSettingsModule) Name() string { return "web" }
 func (webSettingsModule) Settings() []SettingItem {
 	return []SettingItem{
-		{Key: "web.search_provider", Label: "Web search provider", Category: "Tools", Kind: SettingSelect, Options: []string{"duckduckgo", "tinyfish", "tavily", "brave"}, Default: "duckduckgo"},
-		{Key: "web.fetch_provider", Label: "Web fetch provider", Category: "Tools", Kind: SettingSelect, Options: []string{"direct", "tinyfish"}, Default: "direct"},
-		{Key: "web.configure_keys", Label: "Web search keys…", Category: "Tools", Kind: SettingAction, Default: "configure ›"},
+		{Key: "web.search_provider", Label: "Search provider", Category: "Tools", Kind: SettingSelect, Options: []string{"duckduckgo", "tinyfish", "tavily", "brave"}, Default: "duckduckgo"},
+		{Key: "web.fetch_provider", Label: "Fetch provider", Category: "Tools", Kind: SettingSelect, Options: []string{"direct", "tinyfish"}, Default: "direct"},
+		{Key: "web.configure_keys", Label: "Configure Keys", Category: "Tools", Kind: SettingAction, Default: "configure ›"},
 	}
 }
 

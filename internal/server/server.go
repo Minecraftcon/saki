@@ -19,6 +19,8 @@ type Server struct {
 	mux     *http.ServeMux
 	ptyOnce sync.Once
 	ptys    *ptyManager
+	hilOnce sync.Once
+	hil     *hilManager
 }
 
 // New creates a new HTTP/SSE Server wrapping the given Agent.
@@ -27,6 +29,7 @@ func New(a *agent.Agent) *Server {
 		agent: a,
 		mux:   http.NewServeMux(),
 	}
+	s.installHILApprover()
 	s.routes()
 	return s
 }
@@ -58,6 +61,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/pty/{id}/input", s.handleInputPTY)
 	s.mux.HandleFunc("POST /v1/pty/{id}/resize", s.handleResizePTY)
 	s.mux.HandleFunc("DELETE /v1/pty/{id}", s.handleDeletePTY)
+	s.mux.HandleFunc("POST /v1/hil/{id}", s.handleHILDecision)
 	s.mux.HandleFunc("POST /v1/compact", s.handleCompact)
 	s.mux.HandleFunc("GET /v1/models/registry", s.handleGetModelRegistry)
 	s.mux.HandleFunc("POST /v1/models/registry", s.handlePostModelRegistry)
@@ -280,16 +284,19 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 		flusher, _ := w.(http.Flusher)
+		var sseMu sync.Mutex
 
 		_, _ = s.agent.RunWithImages(r.Context(), req.SessionID, req.Message, req.Images, func(ev agent.Event) {
 			b, err := json.Marshal(ev)
 			if err != nil {
 				return
 			}
+			sseMu.Lock()
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, b)
 			if flusher != nil {
 				flusher.Flush()
 			}
+			sseMu.Unlock()
 		})
 		return
 	}

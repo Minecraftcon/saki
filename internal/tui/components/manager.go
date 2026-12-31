@@ -78,11 +78,6 @@ func (m *Manager) ToolResult(name string, args []byte, result string, verbose bo
 	return FormatToolResult(name, args, result, verbose)
 }
 
-// Spinner returns a new braille spinner component.
-func (m *Manager) Spinner() *Spinner {
-	return NewSpinner()
-}
-
 // Editor opens an external editor with initial text.
 func (m *Manager) Editor(initial string) (string, error) {
 	return OpenEditor(initial)

@@ -1,0 +1,5 @@
+Hello from saki!
+
+This is a write_file demonstration inside ~/test.
+File operations are scoped to the workspace root:
+/home/shado/Documents/Web-projects/saki

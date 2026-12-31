@@ -296,8 +296,9 @@ type app struct {
 }
 
 type outsideAskRequest struct {
-	path string
-	resp chan<- target.OutsideWriteDecision
+	path  string
+	hilID string
+	resp  chan<- target.OutsideWriteDecision
 }
 
 // Run starts the tcell v2 terminal UI with alternate screen buffer, mouse scrollback, and natural inline flow.
@@ -525,27 +526,8 @@ func Run(ctx context.Context, opts Options) error {
 			ap.draw()
 
 		case req := <-ap.outsideAsks:
-			resp := req.resp
-			ap.activeQuick = &components.OutsideWriteQuickMenu{
-				Pos:   components.QuickMenuBelow,
-				Path:  req.path,
-				Index: 1, // safe default: No
-				OnAction: func(action string, q *components.OutsideWriteQuickMenu) {
-					dec := target.OutsideWriteDecision(action)
-					label := action
-					for i, a := range components.OutsideWriteOptionActions {
-						if a == action {
-							label = components.OutsideWriteOptions[i]
-							break
-						}
-					}
-					ap.appendTranscript(fmt.Sprintf("%soutside write %s -> %s%s\n", dim, req.path, label, reset))
-					select {
-					case resp <- dec:
-					default:
-					}
-				},
-			}
+			ap.setOutsideWriteQuickMenu(req)
+			ap.lastDrawKey = ""
 			ap.draw()
 
 		case runErr := <-agentDone:
@@ -870,6 +852,9 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		}
 	case "task_done":
 		ap.appendTranscript(fmt.Sprintf("  %s·%s Task %s%s%s %s\n", ap.theme.Dim, reset, ap.theme.Accent, ev.ToolName, reset, ev.ToolResult))
+	case "hil_request":
+		ap.setOutsideWriteQuickMenu(outsideAskRequest{path: ev.Content, hilID: ev.ToolName})
+		ap.lastDrawKey = ""
 	case "retry":
 		ap.appendTranscript(fmt.Sprintf("%s%s: %s%s\n", dim, ev.Content, ev.Error, reset))
 		ap.statusMsg = ev.Content
@@ -907,7 +892,14 @@ func (ap *app) drawFingerprint(w, h int) string {
 	if ap.termPane != nil {
 		termVer = ap.termPane.Version()
 	}
-	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%d|%t|%s|%t|%t|%#v|%t|%t|%d|%d|%x|%d|%d",
+	quickKey := ""
+	if ap.activeQuick != nil {
+		quickKey = ap.activeQuick.Name()
+		if ow, ok := ap.activeQuick.(*components.OutsideWriteQuickMenu); ok {
+			quickKey = fmt.Sprintf("%s:%d:%s", quickKey, ow.Index, ow.Path)
+		}
+	}
+	return fmt.Sprintf("%#v|%d|%d|%x|%s|%s|%d|%d|%d|%d|%d|%t|%t|%t|%t|%d|%s|%s|%d|%s|%d|%d|%t|%s|%t|%t|%#v|%t|%t|%d|%d|%x|%d|%d|%s",
 		ap.theme, w, h, fh.Sum64(), string(ap.buf), ap.sessionID,
 		ap.cursor, ap.histIdx, ap.cmdSel, ap.spinFrame, ap.spinTick,
 		ap.running, ap.ctrlCHint, ap.escHint, ap.expanded,
@@ -915,7 +907,7 @@ func (ap *app) drawFingerprint(w, h int) string {
 		ap.toolCount, ap.activeGoal, ap.usageUsed, ap.liveTurnTokens(), ap.pasting, ap.cmdLiveCmd, ap.fetching,
 		ap.remoteTasksFetching, ap.remoteTasks,
 		ap.termOpen, ap.termFocus, termVer, ap.blocksGen,
-		ap.partsHash, ap.partsGen, ap.themeGen)
+		ap.partsHash, ap.partsGen, ap.themeGen, quickKey)
 }
 
 // termSideWidth returns the width of the side-by-side terminal pane
@@ -3214,6 +3206,39 @@ func (ap *app) activateProvider(chosenProv string, contextTokens int) {
 			_ = config.SaveState(config.State{Provider: chosenProv, Model: models[mIdx]})
 			ap.appendTranscript(fmt.Sprintf("%smodel -> %s%s\n\n", dim, models[mIdx], reset))
 		}
+	}
+}
+
+func (ap *app) setOutsideWriteQuickMenu(req outsideAskRequest) {
+	resp := req.resp
+	ap.activeQuick = &components.OutsideWriteQuickMenu{
+		Pos:   components.QuickMenuBelow,
+		Path:  req.path,
+		Index: 1, // safe default: No
+		OnAction: func(action string, q *components.OutsideWriteQuickMenu) {
+			dec := target.OutsideWriteDecision(action)
+			label := action
+			for i, a := range components.OutsideWriteOptionActions {
+				if a == action {
+					label = components.OutsideWriteOptions[i]
+					break
+				}
+			}
+			ap.appendTranscript(fmt.Sprintf("%soutside write %s -> %s%s\n", dim, req.path, label, reset))
+			if req.hilID != "" && ap.remote != nil {
+				go func(id, d string) {
+					ctx, cancel := context.WithTimeout(ap.ctx, 10*time.Second)
+					defer cancel()
+					_ = ap.remote.answerHIL(ctx, id, d)
+				}(req.hilID, action)
+			}
+			if resp != nil {
+				select {
+				case resp <- dec:
+				default:
+				}
+			}
+		},
 	}
 }
 

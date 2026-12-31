@@ -189,6 +189,27 @@ func (a *Agent) LoadSession(s *Session) {
 }
 
 // GetOrCreateSession returns an existing session or creates a new one.
+// EmitSessionEvent delivers an event to the active listener of sessionID, if any.
+func (a *Agent) EmitSessionEvent(sessionID string, ev Event) bool {
+	if a == nil || sessionID == "" {
+		return false
+	}
+	a.mu.RLock()
+	sess := a.sessions[sessionID]
+	a.mu.RUnlock()
+	if sess == nil {
+		return false
+	}
+	sess.mu.Lock()
+	fn := sess.onEvent
+	sess.mu.Unlock()
+	if fn == nil {
+		return false
+	}
+	fn(ev)
+	return true
+}
+
 func (a *Agent) GetOrCreateSession(id string) *Session {
 	if id == "" {
 		id = fmt.Sprintf("sess_%d", time.Now().UnixNano())

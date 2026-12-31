@@ -1180,8 +1180,35 @@ func TcellReasoningMeter(s tcell.Screen, state *ReasoningMeterState) string {
 	}
 }
 
-// TcellOpenSettings runs the interactive /settings browser directly on the tcell screen.
+func formatSettingValue(t Theme, it SettingItem, cur any) string {
+	switch it.Kind {
+	case SettingAction:
+		return t.Bold + "›" + Reset
+	case SettingBool:
+		b, _ := cur.(bool)
+		if b {
+			return t.Accent + "● on" + Reset
+		}
+		return t.Dim + "○ off" + Reset
+	case SettingColor:
+		s, _ := cur.(string)
+		if s == "" {
+			return t.Dim + "(unset)" + Reset
+		}
+		return s
+	default:
+		if cur == nil || fmt.Sprintf("%v", cur) == "" {
+			return t.Dim + "(unset)" + Reset
+		}
+		return t.Dim + fmt.Sprintf("%v", cur) + Reset
+	}
+}
+
+// TcellOpenSettings runs the interactive tabbed /settings browser directly on the tcell screen.
 func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
+	if s == nil || m == nil {
+		return
+	}
 	if vals == nil {
 		vals = map[string]any{}
 	}
@@ -1189,84 +1216,262 @@ func TcellOpenSettings(s tcell.Screen, m *Manager, vals map[string]any) {
 	if len(cats) == 0 {
 		return
 	}
+
+	catIdx := 0
+	itemIdx := 0
+	scroll := 0
+
 	for {
-		cIdx := TcellPickOne(s, "Settings", cats)
-		if cIdx < 0 {
-			return
-		}
-		cat := cats[cIdx]
+		cat := cats[catIdx]
 		items := m.Settings.ByCategory(cat)
-		sort.SliceStable(items, func(i, j int) bool { return items[i].Label < items[j].Label })
-		for {
-			// Narrow the label column on mobile widths so the
-			// current value stays visible instead of being
-			// clamped away by the picker row.
-			sw, sh := s.Size()
-			layout := ComputeScreenLayout(sw, sh)
-			labelW := 28
-			switch {
-			case layout.Tiny:
-				labelW = 12
-			case layout.Compact:
-				labelW = 20
+		sort.SliceStable(items, func(i, j int) bool {
+			wi := strings.HasPrefix(items[i].Key, "web.")
+			wj := strings.HasPrefix(items[j].Key, "web.")
+			if wi != wj {
+				return !wi // non-web items first, Web Search section after
 			}
-			labels := make([]string, len(items))
-			for i, it := range items {
-				cur := vals[it.Key]
-				if cur == nil {
-					cur = it.Default
+			if wi && wj {
+				ai := items[i].Kind == SettingAction
+				aj := items[j].Kind == SettingAction
+				if ai != aj {
+					return !ai // Configure Keys last in Web Search
 				}
-				line := fmt.Sprintf("%-*s %v", labelW, clampRunes(it.Label, labelW), cur)
-				if layout.Compact {
-					line = layout.Fit(line)
+			}
+			return items[i].Label < items[j].Label
+		})
+		if itemIdx >= len(items) {
+			itemIdx = len(items) - 1
+		}
+		if itemIdx < 0 {
+			itemIdx = 0
+		}
+
+		w, h := s.Size()
+		layout := ComputeScreenLayout(w, h)
+		t := currentOverlayTheme()
+		maxVis := layout.VisibleRows(5)
+		if maxVis < 1 {
+			maxVis = 1
+		}
+		scroll = ScrollToVisible(itemIdx, len(items), maxVis, scroll)
+
+		s.Clear()
+		drawTextRow(s, 0, w, layout.Fit(t.Gradient("Settings")), tcell.StyleDefault)
+
+		type tabSpan struct{ start, end int }
+		tabSpans := make([]tabSpan, len(cats))
+		var tabLine strings.Builder
+		tabLine.WriteByte(' ')
+		curX := 1
+		for i, c := range cats {
+			if i > 0 {
+				tabLine.WriteString("  ")
+				curX += 2
+			}
+			start := curX
+			if i == catIdx {
+				txt := "[" + c + "]"
+				tabLine.WriteString(t.Accent + t.Bold + txt + Reset)
+				curX += len([]rune(txt))
+			} else {
+				tabLine.WriteString(t.Dim + c + Reset)
+				curX += len([]rune(c))
+			}
+			tabSpans[i] = tabSpan{start: start, end: curX}
+		}
+		drawTextRow(s, 1, w, layout.Fit(tabLine.String()), tcell.StyleDefault)
+
+		// Snug label column based on the actual labels in this category.
+		labelW := 12
+		for _, it := range items {
+			if rl := len([]rune(it.Label)); rl > labelW {
+				labelW = rl
+			}
+		}
+		maxLabelW := w - 16
+		if maxLabelW < 12 {
+			maxLabelW = 12
+		}
+		if labelW > maxLabelW {
+			labelW = maxLabelW
+		}
+
+		end := scroll + maxVis
+		if end > len(items) {
+			end = len(items)
+		}
+		rowItem := make(map[int]int, end-scroll)
+		y := 3
+		inWeb := false
+		for i := scroll; i < end && y < h-1; i++ {
+			it := items[i]
+			if strings.HasPrefix(it.Key, "web.") && !inWeb {
+				inWeb = true
+				if i > scroll && y+2 < h-1 {
+					y++
 				}
-				labels[i] = line
+				drawTextRow(s, y, w, layout.Fit(fmt.Sprintf(" %s%sWeb Search%s", t.Accent, t.Bold, Reset)), tcell.StyleDefault)
+				y++
+				if y >= h-1 {
+					break
+				}
 			}
-			iIdx := TcellPickOne(s, "Settings · "+cat, labels)
-			if iIdx < 0 {
-				break
-			}
-			it := items[iIdx]
 			cur := vals[it.Key]
 			if cur == nil {
 				cur = it.Default
 			}
-			switch it.Kind {
-			case SettingAction:
-				if it.Key == "web.configure_keys" {
-					EditWebSearchKeys(m, s, vals)
-				}
-			case SettingBool:
-				b, _ := cur.(bool)
-				vals[it.Key] = !b
-			case SettingSelect:
-				if it.Key == "appearance.theme" {
-					// Pick up themes added/edited under ~/.config/saki/themes since startup.
-					_, _ = ReloadCustomThemes()
-					it.Options = ThemeNames()
-				}
-				if len(it.Options) > 0 {
-					var oIdx int
-					if it.Key == "appearance.theme" {
-						oIdx = TcellPickTheme(s, it.Label, it.Options)
-					} else {
-						oIdx = TcellPickOne(s, it.Label, it.Options)
+			valStr := formatSettingValue(t, it, cur)
+			lbl := clampRunes(it.Label, labelW)
+			indent := "   "
+			if inWeb {
+				indent = "    "
+			}
+			lblStyle := t.Dim
+			if i == itemIdx || it.Kind == SettingAction {
+				lblStyle = t.Bold
+			}
+			var line string
+			if i == itemIdx {
+				line = fmt.Sprintf(" %s>%s%s%s%-*s%s  %s", t.Accent, Reset, indent[2:], lblStyle, labelW, lbl, Reset, valStr)
+			} else {
+				line = fmt.Sprintf("%s%s%-*s%s  %s", indent, lblStyle, labelW, lbl, Reset, valStr)
+			}
+			drawTextRow(s, y, w, layout.Fit(line), tcell.StyleDefault)
+			rowItem[y] = i
+			y++
+		}
+		if rem := len(items) - end; rem > 0 && y < h-1 {
+			drawTextRow(s, y, w, layout.Fit(fmt.Sprintf("   %s(%d more ...)%s", t.Dim, rem, Reset)), tcell.StyleDefault)
+		}
+		if h > 1 {
+			hint := "↑/↓: item · ←/→/Tab: category · Enter/Space/Tap: edit · Esc"
+			if layout.Compact {
+				hint = "↑/↓ · Tab: cat · Tap/Enter · Esc"
+			}
+			drawTextRow(s, h-1, w, layout.Fit(fmt.Sprintf(" %s%s%s", t.Dim, hint, Reset)), tcell.StyleDefault)
+		}
+		s.HideCursor()
+		s.Show()
+
+		ev := pollOverlayEvent(s)
+		if ev == nil {
+			return
+		}
+		switch e := ev.(type) {
+		case *tcell.EventResize:
+			s.Sync()
+		case *tcell.EventMouse:
+			btns := e.Buttons()
+			mx, my := e.Position()
+			if btns&tcell.WheelUp != 0 && itemIdx > 0 {
+				itemIdx--
+			} else if btns&tcell.WheelDown != 0 && itemIdx < len(items)-1 {
+				itemIdx++
+			} else if btns&tcell.Button1 != 0 {
+				if my == 1 {
+					for i, sp := range tabSpans {
+						if mx >= sp.start && mx < sp.end {
+							catIdx = i
+							itemIdx, scroll = 0, 0
+							break
+						}
 					}
-					if oIdx >= 0 {
-						vals[it.Key] = it.Options[oIdx]
-					}
-				}
-			case SettingColor:
-				curStr, _ := cur.(string)
-				if hex, ok := TcellPickColor(s, it.Label, curStr); ok {
-					vals[it.Key] = hex
-				}
-			case SettingString:
-				if v, ok := TcellField(s, "Settings · "+cat, it.Label+": ", ""); ok {
-					vals[it.Key] = strings.TrimSpace(v)
+				} else if idx, ok := rowItem[my]; ok {
+					itemIdx = idx
+					applySettingEdit(s, m, cat, items[itemIdx], vals)
 				}
 			}
-			_ = SaveSettings(vals)
+		case *tcell.EventKey:
+			switch e.Key() {
+			case tcell.KeyEscape, tcell.KeyCtrlC:
+				return
+			case tcell.KeyLeft:
+				catIdx = (catIdx - 1 + len(cats)) % len(cats)
+				itemIdx, scroll = 0, 0
+			case tcell.KeyRight, tcell.KeyTab:
+				catIdx = (catIdx + 1) % len(cats)
+				itemIdx, scroll = 0, 0
+			case tcell.KeyUp:
+				if itemIdx > 0 {
+					itemIdx--
+				}
+			case tcell.KeyDown:
+				if itemIdx < len(items)-1 {
+					itemIdx++
+				}
+			case tcell.KeyRune:
+				switch e.Rune() {
+				case 'q', 'Q':
+					return
+				case 'h':
+					catIdx = (catIdx - 1 + len(cats)) % len(cats)
+					itemIdx, scroll = 0, 0
+				case 'l':
+					catIdx = (catIdx + 1) % len(cats)
+					itemIdx, scroll = 0, 0
+				case 'k':
+					if itemIdx > 0 {
+						itemIdx--
+					}
+				case 'j':
+					if itemIdx < len(items)-1 {
+						itemIdx++
+					}
+				case ' ':
+					if len(items) > 0 {
+						applySettingEdit(s, m, cat, items[itemIdx], vals)
+					}
+				}
+			case tcell.KeyEnter:
+				if len(items) > 0 {
+					applySettingEdit(s, m, cat, items[itemIdx], vals)
+				}
+			}
 		}
 	}
+}
+
+func applySettingEdit(s tcell.Screen, m *Manager, cat string, it SettingItem, vals map[string]any) {
+	cur := vals[it.Key]
+	if cur == nil {
+		cur = it.Default
+	}
+	switch it.Kind {
+	case SettingAction:
+		if it.Key == "web.configure_keys" {
+			EditWebSearchKeys(m, s, vals)
+		}
+	case SettingBool:
+		b, _ := cur.(bool)
+		vals[it.Key] = !b
+	case SettingSelect:
+		if it.Key == "appearance.theme" {
+			_, _ = ReloadCustomThemes()
+			it.Options = ThemeNames()
+		}
+		if len(it.Options) > 0 {
+			var oIdx int
+			if it.Key == "appearance.theme" {
+				oIdx = TcellPickTheme(s, it.Label, it.Options)
+			} else {
+				oIdx = TcellPickOne(s, it.Label, it.Options)
+			}
+			if oIdx >= 0 {
+				vals[it.Key] = it.Options[oIdx]
+				if it.Key == "appearance.theme" {
+					SetOverlayTheme(ThemeByName(it.Options[oIdx]))
+				}
+			}
+		}
+	case SettingColor:
+		curStr, _ := cur.(string)
+		if hex, ok := TcellPickColor(s, it.Label, curStr); ok {
+			vals[it.Key] = hex
+		}
+	case SettingString:
+		if v, ok := TcellField(s, "Settings · "+cat, it.Label+": ", ""); ok {
+			vals[it.Key] = strings.TrimSpace(v)
+		}
+	}
+	_ = SaveSettings(vals)
 }
