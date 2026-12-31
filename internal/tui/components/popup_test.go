@@ -1,6 +1,7 @@
 package components
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -61,5 +62,30 @@ func TestNotificationManagerPushAndRender(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("expected toast title to render in top-right corner")
+	}
+}
+
+func TestBlockyThemeAndRender(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	th := ThemeByName("nord")
+	th.Blocky = true
+	th.BlockyItems = []string{"command", "diff"}
+	if !th.IsBlocky("command") || !th.IsBlocky("diff") || th.IsBlocky("user") {
+		t.Fatalf("unexpected IsBlocky results: cmd=%v diff=%v user=%v", th.IsBlocky("command"), th.IsBlocky("diff"), th.IsBlocky("user"))
+	}
+	line := RenderBlockyLine(th, 40, th.Accent, "$ ls -la")
+	if !strings.Contains(line, "▌") || !strings.Contains(line, "$ ls -la") {
+		t.Fatalf("unexpected RenderBlockyLine output: %q", line)
+	}
+	if th.BlockBgRGBFor("user") == th.BlockBgRGBFor("command") {
+		t.Fatalf("expected distinct block bg for user vs command, got %+v", th.BlockBgRGBFor("user"))
+	}
+	block := RenderBlockyBlock(th, 40, th.Accent, "model", []string{"hello\033[39;49m world"})
+	if strings.Count(block, "\n") != 3 {
+		t.Fatalf("expected 3 lines (top pad, content, bottom pad), got %q", block)
+	}
+	bg := th.BlockBgANSIFor("model")
+	if !strings.Contains(block, "\033[39;49m"+bg) {
+		t.Fatalf("expected block bg re-applied after SGR 39;49 reset: %q", block)
 	}
 }

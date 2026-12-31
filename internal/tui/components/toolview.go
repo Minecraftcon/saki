@@ -166,8 +166,45 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		if innerW < 1 {
 			innerW = 1
 		}
-		var sb strings.Builder
 		headerTarget := clampRunes(target, width-14)
+		if t.IsBlocky("diff") {
+			diffBg := t.BlockBgANSIFor("diff")
+			blockInner := BlockInnerWidth(width)
+			var bsb strings.Builder
+			bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Accent, diffBg, ""))
+			bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Accent, diffBg, fmt.Sprintf("%sEdited%s %s", t.Bold, Reset, headerTarget)))
+			if _, diff, ok := strings.Cut(result, "\n---diff---\n"); ok && diff != "" {
+				lines := strings.Split(diff, "\n")
+				maxDiffLines := MaxDiffLines
+				omitted := 0
+				if !verbose && !expanded && len(lines) > maxDiffLines {
+					omitted = len(lines) - maxDiffLines
+					lines = lines[:maxDiffLines]
+				}
+				for _, line := range lines {
+					if line == "···" {
+						divider := strings.Repeat("·", blockInner)
+						bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Border, diffBg, t.Dim+divider+Reset))
+						continue
+					}
+					line = strings.ReplaceAll(strings.ReplaceAll(line, "\r", ""), "\t", "    ")
+					switch {
+					case strings.HasPrefix(line, "- "):
+						bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Error, t.DiffDelBg, t.DiffDelFg+line+Reset))
+					case strings.HasPrefix(line, "+ "):
+						bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Accent, t.DiffAddBg, t.DiffAddFg+line+Reset))
+					default:
+						bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Border, diffBg, t.Dim+line+Reset))
+					}
+				}
+				if omitted > 0 {
+					bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Border, diffBg, fmt.Sprintf("%s… (%d more lines)%s", t.Dim, omitted, Reset)))
+				}
+			}
+			bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Accent, diffBg, ""))
+			return bsb.String()
+		}
+		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("  %s┌─%s Edited %s%s%s\n", t.Dim, Reset, t.Accent, headerTarget, Reset))
 		if _, diff, ok := strings.Cut(result, "\n---diff---\n"); ok && diff != "" {
 			lines := strings.Split(diff, "\n")
@@ -271,6 +308,44 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 		}
 		if json.Unmarshal(args, &cmdArgs) == nil {
 			fullCmd = strings.ReplaceAll(cmdArgs.Command, "\033", "")
+		}
+		if t.IsBlocky("command") {
+			bar := t.Accent
+			if failed {
+				bar = t.Error
+			}
+			blockInner := BlockInnerWidth(width)
+			var blockLines []string
+			label := "Ran"
+			if failed {
+				label = "Failed"
+			}
+			if fullCmd != "" {
+				wrappedCmd := WrapRunes("$ "+fullCmd, blockInner)
+				for _, cl := range wrappedCmd {
+					blockLines = append(blockLines, fmt.Sprintf("%s%s%s", t.Bold, cl, Reset))
+				}
+			} else {
+				blockLines = append(blockLines, fmt.Sprintf("%s%s%s %s", t.Bold, label, Reset, target))
+			}
+			blockLines = append(blockLines, "")
+			body := strings.TrimRight(result, "\n")
+			if body == "" {
+				blockLines = append(blockLines, t.Dim+"(empty)"+Reset)
+			} else {
+				lines := strings.Split(body, "\n")
+				const maxCmdLines = 20
+				if len(lines) > maxCmdLines {
+					omitted := len(lines) - maxCmdLines
+					blockLines = append(blockLines, fmt.Sprintf("%s… (%d earlier lines)%s", t.Dim, omitted, Reset))
+					lines = lines[len(lines)-maxCmdLines:]
+				}
+				for _, line := range lines {
+					line = strings.ReplaceAll(strings.ReplaceAll(line, "\t", "    "), "\r", "")
+					blockLines = append(blockLines, WrapRunes(line, blockInner)...)
+				}
+			}
+			return RenderBlockyBlock(t, width, bar, "command", blockLines) + bgNote
 		}
 		var sb strings.Builder
 		if failed {

@@ -89,6 +89,199 @@ type Theme struct {
 	ErrorRGB     RGB
 	BorderRGB    RGB
 	TermBgRGB    RGB
+	Blocky       bool
+	BlockyItems  []string
+	BlockBgRGB   RGB
+}
+
+// BlockBgRGBFor returns the 24-bit background color for a blocky surface of
+// the given kind ("user", "model", "command", "diff").
+func (t Theme) BlockBgRGBFor(kind string) RGB {
+	c := t.BlockBgRGB
+	if c == (RGB{}) {
+		base := t.TermBgRGB
+		if base == (RGB{}) {
+			base = RGB{20, 22, 28}
+		}
+		if t.AccentRGB != (RGB{}) {
+			c = blendRGB(base, t.AccentRGB, 0.22)
+		} else {
+			c = RGB{38, 42, 54}
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "user":
+		if t.AccentRGB != (RGB{}) {
+			return blendRGB(c, t.AccentRGB, 0.16)
+		}
+		return blendRGB(c, RGB{255, 255, 255}, 0.08)
+	case "command":
+		return blendRGB(c, RGB{12, 14, 18}, 0.24)
+	default:
+		return c
+	}
+}
+
+// BlockBgANSIFor returns the SGR 24-bit background sequence for a blocky kind.
+func (t Theme) BlockBgANSIFor(kind string) string {
+	c := t.BlockBgRGBFor(kind)
+	return fmt.Sprintf("\033[48;2;%d;%d;%dm", c.R, c.G, c.B)
+}
+
+// BlockBgANSI returns the SGR 24-bit background sequence for blocky surfaces.
+func (t Theme) BlockBgANSI() string {
+	return t.BlockBgANSIFor("")
+}
+
+// IsBlocky reports whether element kind ("command", "diff", "user", "reasoning")
+// should render with OpenCode-style shaded blocks, honoring settings overrides
+// ("appearance.blocky", "appearance.blocky_items") and theme defaults.
+func (t Theme) IsBlocky(kind string) bool {
+	vals := LoadSettings()
+	enabled := t.Blocky
+	if v, ok := vals["appearance.blocky"].(bool); ok {
+		enabled = v
+	}
+	if !enabled {
+		return false
+	}
+	items := t.BlockyItems
+	if raw, ok := vals["appearance.blocky_items"].(string); ok && strings.TrimSpace(raw) != "" {
+		items = strings.Split(raw, ",")
+	}
+	if len(items) == 0 {
+		items = []string{"command", "diff"}
+	}
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	for _, it := range items {
+		it = strings.ToLower(strings.TrimSpace(it))
+		if it == "all" || it == "*" || it == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// BlockInnerWidth returns the usable text width inside a blocky container of
+// the given terminal width (accounting for left margin, bar, inner padding, and
+// right margin).
+func BlockInnerWidth(width int) int {
+	if width < 10 {
+		width = 80
+	}
+	innerW := width - 6
+	if innerW < 4 {
+		innerW = 4
+	}
+	return innerW
+}
+
+// reapplyBlockBg re-applies bg after any SGR sequence that resets attributes or
+// background color (\033[0m, \033[m, \033[49m, \033[39;49m, \033[0;...m).
+func reapplyBlockBg(text, bg string) string {
+	if bg == "" || !strings.Contains(text, "\033[") {
+		return text
+	}
+	var sb strings.Builder
+	sb.Grow(len(text) + 32)
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\033' && i+1 < len(text) && text[i+1] == '[' {
+			j := i + 2
+			for j < len(text) && !((text[j] >= 'A' && text[j] <= 'Z') || (text[j] >= 'a' && text[j] <= 'z')) {
+				j++
+			}
+			if j < len(text) && text[j] == 'm' {
+				params := text[i+2 : j]
+				sb.WriteString(text[i : j+1])
+				if sgrResetsBg(params) {
+					sb.WriteString(bg)
+				}
+				i = j
+				continue
+			}
+		}
+		sb.WriteByte(text[i])
+	}
+	return sb.String()
+}
+
+func sgrResetsBg(params string) bool {
+	if params == "" || params == "0" {
+		return true
+	}
+	for _, p := range strings.Split(params, ";") {
+		if p == "0" || p == "49" || p == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// RenderBlockyLineWithBg formats a single line inside a solid OpenCode-style
+// shaded block with a thick left accent bar and symmetric inner padding.
+func RenderBlockyLineWithBg(t Theme, width int, barColor, bg, text string) string {
+	if width < 10 {
+		width = 80
+	}
+	if bg == "" {
+		bg = t.BlockBgANSI()
+	}
+	if barColor == "" {
+		barColor = t.Border
+	}
+	innerW := BlockInnerWidth(width)
+	visLen := len(ParseANSILine(text, t.Base))
+	if visLen > innerW {
+		text = ClampANSI(text, innerW)
+		visLen = len(ParseANSILine(text, t.Base))
+	}
+	pad := ""
+	if visLen < innerW {
+		pad = strings.Repeat(" ", innerW-visLen)
+	}
+	styledText := reapplyBlockBg(text, bg)
+	return fmt.Sprintf("  %s%s▌%s%s %s%s %s\n", bg, barColor, Reset, bg, styledText, pad, Reset)
+}
+
+// RenderBlockyLine formats a single line inside a solid OpenCode-style shaded
+// block with a thick left accent bar.
+func RenderBlockyLine(t Theme, width int, barColor, text string) string {
+	return RenderBlockyLineWithBg(t, width, barColor, t.BlockBgANSI(), text)
+}
+
+// RenderBlockyBlock renders a complete multi-line solid block with top and
+// bottom shaded padding lines and per-kind surface tinting.
+func RenderBlockyBlock(t Theme, width int, barColor, kind string, lines []string) string {
+	bg := t.BlockBgANSIFor(kind)
+	var sb strings.Builder
+	sb.WriteString(RenderBlockyLineWithBg(t, width, barColor, bg, ""))
+	for _, line := range lines {
+		sb.WriteString(RenderBlockyLineWithBg(t, width, barColor, bg, line))
+	}
+	sb.WriteString(RenderBlockyLineWithBg(t, width, barColor, bg, ""))
+	return sb.String()
+}
+
+// WrapRunes wraps plain text lines to at most width runes per line, preserving
+// empty lines.
+func WrapRunes(text string, width int) []string {
+	if width < 4 {
+		width = 4
+	}
+	var out []string
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+		rs := []rune(raw)
+		if len(rs) == 0 {
+			out = append(out, "")
+			continue
+		}
+		for len(rs) > width {
+			out = append(out, string(rs[:width]))
+			rs = rs[width:]
+		}
+		out = append(out, string(rs))
+	}
+	return out
 }
 
 // blendRGB mixes a toward b by amt (0 = a, 1 = b).
@@ -178,30 +371,33 @@ var Themes = []Theme{
 		BorderRGB:    RGB{140, 140, 140},
 	},
 	{
-		Name:         "warm-mono",
+		Name:         "opencode-dark",
 		Base:         tcell.StyleDefault,
-		GradFrom:     RGB{245, 228, 196},
-		GradTo:       RGB{180, 148, 112},
-		Dim:          "\033[38;2;150;142;130m",
-		Bold:         "\033[1;38;2;247;242;232m",
-		Accent:       "\033[38;2;214;186;148m",
-		ModelText:    "\033[38;2;230;214;190m",
-		UserText:     "\033[38;2;247;242;232m",
-		Border:       "\033[38;2;120;112;100m",
-		Error:        "\033[38;2;214;110;106m",
-		DiffAddFg:    "\033[38;2;190;204;168m",
-		DiffAddBg:    "\033[48;2;36;38;28m",
-		DiffDelFg:    "\033[38;2;218;144;132m",
-		DiffDelBg:    "\033[48;2;44;30;26m",
+		GradFrom:     RGB{122, 162, 247},
+		GradTo:       RGB{187, 154, 247},
+		Dim:          "\033[38;2;130;137;160m",
+		Bold:         "\033[1;38;2;235;238;248m",
+		Accent:       "\033[38;2;122;162;247m",
+		ModelText:    "\033[38;2;178;200;247m",
+		UserText:     "\033[38;2;235;238;248m",
+		Border:       "\033[38;2;86;95;137m",
+		Error:        "\033[38;2;247;118;142m",
+		DiffAddFg:    "\033[38;2;158;206;106m",
+		DiffAddBg:    "\033[48;2;28;42;34m",
+		DiffDelFg:    "\033[38;2;247;118;142m",
+		DiffDelBg:    "\033[48;2;50;26;34m",
 		Glamour:      "dark",
-		ChromaStyle:  "gruvbox",
-		DimRGB:       RGB{150, 142, 130},
-		BoldRGB:      RGB{247, 242, 232},
-		AccentRGB:    RGB{214, 186, 148},
-		ModelTextRGB: RGB{230, 214, 190},
-		UserTextRGB:  RGB{247, 242, 232},
-		ErrorRGB:     RGB{214, 110, 106},
-		BorderRGB:    RGB{120, 112, 100},
+		ChromaStyle:  "tokyonight-night",
+		DimRGB:       RGB{130, 137, 160},
+		BoldRGB:      RGB{235, 238, 248},
+		AccentRGB:    RGB{122, 162, 247},
+		ModelTextRGB: RGB{178, 200, 247},
+		UserTextRGB:  RGB{235, 238, 248},
+		ErrorRGB:     RGB{247, 118, 142},
+		BorderRGB:    RGB{86, 95, 137},
+		Blocky:       true,
+		BlockyItems:  []string{"command", "diff", "user", "model"},
+		BlockBgRGB:   RGB{36, 42, 58},
 	},
 	{
 		Name:         "nord",
@@ -254,6 +450,61 @@ var Themes = []Theme{
 		UserTextRGB:  RGB{245, 224, 220},
 		ErrorRGB:     RGB{243, 139, 168},
 		BorderRGB:    RGB{116, 199, 236},
+	},
+	{
+		Name:         "opencode-carbon",
+		Base:         tcell.StyleDefault,
+		GradFrom:     RGB{125, 207, 255},
+		GradTo:       RGB{224, 175, 104},
+		Dim:          "\033[38;2;140;140;148m",
+		Bold:         "\033[1;38;2;242;242;246m",
+		Accent:       "\033[38;2;125;207;255m",
+		ModelText:    "\033[38;2;183;224;250m",
+		UserText:     "\033[38;2;242;242;246m",
+		Border:       "\033[38;2;88;90;100m",
+		Error:        "\033[38;2;255;158;100m",
+		DiffAddFg:    "\033[38;2;125;207;255m",
+		DiffAddBg:    "\033[48;2;24;36;48m",
+		DiffDelFg:    "\033[38;2;242;196;114m",
+		DiffDelBg:    "\033[48;2;46;38;22m",
+		Glamour:      "dark",
+		ChromaStyle:  "github-dark",
+		DimRGB:       RGB{140, 140, 148},
+		BoldRGB:      RGB{242, 242, 246},
+		AccentRGB:    RGB{125, 207, 255},
+		ModelTextRGB: RGB{183, 224, 250},
+		UserTextRGB:  RGB{242, 242, 246},
+		ErrorRGB:     RGB{255, 158, 100},
+		BorderRGB:    RGB{88, 90, 100},
+		Blocky:       true,
+		BlockyItems:  []string{"all"},
+		BlockBgRGB:   RGB{34, 37, 46},
+	},
+	{
+		Name:         "colorblind",
+		Base:         tcell.StyleDefault,
+		GradFrom:     RGB{86, 180, 233},
+		GradTo:       RGB{230, 159, 0},
+		Dim:          "\033[38;2;148;156;168m",
+		Bold:         "\033[1;38;2;244;246;250m",
+		Accent:       "\033[38;2;86;180;233m",
+		ModelText:    "\033[38;2;186;220;242m",
+		UserText:     "\033[38;2;244;246;250m",
+		Border:       "\033[38;2;104;128;152m",
+		Error:        "\033[38;2;230;159;0m",
+		DiffAddFg:    "\033[38;2;86;180;233m",
+		DiffAddBg:    "\033[48;2;22;40;54m",
+		DiffDelFg:    "\033[38;2;230;159;0m",
+		DiffDelBg:    "\033[48;2;52;36;16m",
+		Glamour:      "dark",
+		ChromaStyle:  "nord",
+		DimRGB:       RGB{148, 156, 168},
+		BoldRGB:      RGB{244, 246, 250},
+		AccentRGB:    RGB{86, 180, 233},
+		ModelTextRGB: RGB{186, 220, 242},
+		UserTextRGB:  RGB{244, 246, 250},
+		ErrorRGB:     RGB{230, 159, 0},
+		BorderRGB:    RGB{104, 128, 152},
 	},
 	{
 		Name:         "ember",
@@ -758,8 +1009,11 @@ type themeJSON struct {
 	DiffAddBg   string `json:"diff_add_bg"`
 	DiffDelFg   string `json:"diff_del_fg"`
 	DiffDelBg   string `json:"diff_del_bg"`
-	TermBg      string `json:"term_bg"`
-	ChromaStyle string `json:"chroma_style"`
+	TermBg      string   `json:"term_bg"`
+	BlockBg     string   `json:"block_bg"`
+	Blocky      *bool    `json:"blocky"`
+	BlockyItems []string `json:"blocky_items"`
+	ChromaStyle string   `json:"chroma_style"`
 }
 
 func hexANSI(hex string, bg, bold bool, fallback string) string {
@@ -814,6 +1068,10 @@ func loadCustomThemes() {
 		}
 		modelRGB := rgbOr(tj.ModelText, lightenModelText(rgbOr(tj.Accent, def.AccentRGB), rgbOr(tj.Bold, def.BoldRGB)))
 		userRGB := rgbOr(tj.UserText, rgbOr(tj.Bold, def.BoldRGB))
+		blocky := def.Blocky
+		if tj.Blocky != nil {
+			blocky = *tj.Blocky
+		}
 		Themes = append(Themes, Theme{
 			Name:         tj.Name,
 			Base:         tcell.StyleDefault,
@@ -832,6 +1090,9 @@ func loadCustomThemes() {
 			DiffDelBg:    hexANSI(tj.DiffDelBg, true, false, def.DiffDelBg),
 			TermBg:       hexANSI(tj.TermBg, true, false, def.TermBg),
 			TermBgRGB:    rgbOr(tj.TermBg, def.TermBgRGB),
+			Blocky:       blocky,
+			BlockyItems:  tj.BlockyItems,
+			BlockBgRGB:   rgbOr(tj.BlockBg, RGB{}),
 			Glamour:      "dark",
 			ChromaStyle:  tj.ChromaStyle,
 			DimRGB:       rgbOr(tj.Dim, def.DimRGB),

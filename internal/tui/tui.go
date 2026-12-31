@@ -680,6 +680,13 @@ func (ap *app) noteRunError(err error) {
 	ap.appendTranscript(fmt.Sprintf("\n%serror: %s%s\n\n", dim, err.Error(), reset))
 }
 
+func (ap *app) modelMarkdownWidth(w int) int {
+	if ap.theme.IsBlocky("model") {
+		return components.BlockInnerWidth(w)
+	}
+	return w
+}
+
 // appendModelText appends model output ensuring exactly one blank
 // line separates it from whatever precedes it (tool calls/results,
 // thought blocks, user text) and one blank line follows it.
@@ -691,6 +698,24 @@ func (ap *app) appendModelText(s string) {
 		ap.appendTranscript("\n")
 	case len(ap.parts) > 0:
 		ap.appendTranscript("\n\n")
+	}
+	if ap.theme.IsBlocky("model") {
+		w := ap.lastW
+		if w <= 0 {
+			w = 80
+		}
+		trimmed := strings.TrimRight(s, "\n")
+		var lines []string
+		for _, line := range strings.Split(trimmed, "\n") {
+			if len(components.ParseANSILine(line, ap.theme.Base)) > components.BlockInnerWidth(w) && !strings.Contains(line, "\033[") {
+				lines = append(lines, wrapPlainLines(line, components.BlockInnerWidth(w))...)
+			} else {
+				lines = append(lines, line)
+			}
+		}
+		ap.appendTranscript(components.RenderBlockyBlock(ap.theme, w, ap.theme.Border, "model", lines))
+		ap.appendTranscript("\n")
+		return
 	}
 	ap.appendTranscript(s)
 	if !strings.HasSuffix(s, "\n") {
@@ -872,7 +897,7 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		ap.streamBuf.Reset()
 		if ap.markdownEnabled() {
 			w, _ := ap.sv.Screen.Size()
-			ap.appendModelText(ap.ui.MarkdownWidthThemed(ev.Content, w, ap.theme))
+			ap.appendModelText(ap.ui.MarkdownWidthThemed(ev.Content, ap.modelMarkdownWidth(w), ap.theme))
 		} else {
 			ap.appendModelText(ev.Content)
 		}
@@ -1014,18 +1039,26 @@ func (ap *app) draw() {
 		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), cw)
 	}
 	if ap.streaming && ap.streamBuf.Len() > 0 {
+		blockyModel := ap.theme.IsBlocky("model")
 		if ap.markdownEnabled() {
 			// Cache the glamour render of the streaming buffer:
 			// spinner ticks re-enter draw() far more often than new
 			// tokens arrive, and re-rendering the whole partial
 			// reply each time is O(n^2) over a long stream.
 			streamText := ap.streamBuf.String()
-			cacheKey := fmt.Sprintf("%#v|%d|%s", ap.theme, cw, streamText)
+			cacheKey := fmt.Sprintf("%#v|%v|%d|%s", ap.theme, blockyModel, cw, streamText)
 			if ap.streamRenderKey != cacheKey {
-				ap.streamRenderVal = ap.ui.MarkdownWidthThemed(streamText, cw, ap.theme)
+				rendered := ap.ui.MarkdownWidthThemed(streamText, ap.modelMarkdownWidth(cw), ap.theme)
+				if blockyModel {
+					rendered = components.RenderBlockyBlock(ap.theme, cw, ap.theme.Border, "model", strings.Split(strings.TrimRight(rendered, "\n"), "\n"))
+				}
+				ap.streamRenderVal = rendered
 				ap.streamRenderKey = cacheKey
 			}
 			transcript += "\n" + ap.streamRenderVal
+		} else if blockyModel {
+			lines := wrapPlainLines(ap.streamBuf.String(), components.BlockInnerWidth(cw))
+			transcript += "\n" + components.RenderBlockyBlock(ap.theme, cw, ap.theme.Border, "model", lines)
 		} else {
 			transcript += "\n" + ap.streamBuf.String()
 		}
@@ -3646,7 +3679,7 @@ func (ap *app) replaySession(sess *agent.Session) {
 			}
 			if m.Content != "" {
 				w, _ := ap.sv.Screen.Size()
-				ap.appendModelText(ap.ui.MarkdownWidthThemed(m.Content, w, ap.theme))
+				ap.appendModelText(ap.ui.MarkdownWidthThemed(m.Content, ap.modelMarkdownWidth(w), ap.theme))
 			}
 			for _, tc := range m.ToolCalls {
 				if tc.Name == "finish_response" && m.Content == "" {
@@ -3655,7 +3688,7 @@ func (ap *app) replaySession(sess *agent.Session) {
 					}
 					if err := json.Unmarshal(tc.Arguments, &p); err == nil && p.Text != "" {
 						w, _ := ap.sv.Screen.Size()
-						ap.appendModelText(ap.ui.MarkdownWidthThemed(p.Text, w, ap.theme))
+						ap.appendModelText(ap.ui.MarkdownWidthThemed(p.Text, ap.modelMarkdownWidth(w), ap.theme))
 					}
 					continue
 				}
@@ -3868,6 +3901,29 @@ func (ap *app) formatLiveTTY(raw string, width int) string {
 	if len(lines) > liveLines {
 		omitted = len(lines) - liveLines
 		lines = lines[len(lines)-liveLines:]
+	}
+	if ap.theme.IsBlocky("command") {
+		blockInner := components.BlockInnerWidth(width)
+		var blockLines []string
+		if ap.cmdLiveCmd != "" {
+			for _, cl := range components.WrapRunes("$ "+ap.cmdLiveCmd, blockInner) {
+				blockLines = append(blockLines, ap.theme.Bold+cl+reset)
+			}
+		} else {
+			blockLines = append(blockLines, ap.theme.Dim+"live output"+reset)
+		}
+		blockLines = append(blockLines, "")
+		if omitted > 0 {
+			blockLines = append(blockLines, fmt.Sprintf("%s… (%d earlier lines)%s", ap.theme.Dim, omitted, reset))
+		}
+		for _, line := range lines {
+			clamped := components.ClampANSI(line, blockInner)
+			if strings.Contains(clamped, "\033[") {
+				clamped += reset
+			}
+			blockLines = append(blockLines, clamped)
+		}
+		return "\n" + components.RenderBlockyBlock(ap.theme, width, ap.theme.Accent, "command", blockLines)
 	}
 	var sb strings.Builder
 	header := "live output"
@@ -4092,6 +4148,18 @@ func (ap *app) formatReasoningBlock(text string, secs int, expanded bool, width 
 }
 
 func (ap *app) formatUserBlock(text string) string {
+	if ap.theme.IsBlocky("user") {
+		w := ap.lastW
+		if w <= 0 {
+			w = 80
+		}
+		wrapped := wrapPlainLines(text, components.BlockInnerWidth(w))
+		styled := make([]string, len(wrapped))
+		for i, line := range wrapped {
+			styled[i] = ap.theme.UserTextANSI() + line + reset
+		}
+		return "\n" + components.RenderBlockyBlock(ap.theme, w, ap.theme.Accent, "user", styled) + "\n"
+	}
 	const maxUserLines = 6
 	lines := strings.Split(text, "\n")
 	var sb strings.Builder

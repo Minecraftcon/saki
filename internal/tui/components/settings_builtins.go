@@ -192,6 +192,8 @@ func (extraAppearanceModule) Name() string { return "appearance_extra" }
 func (extraAppearanceModule) Settings() []SettingItem {
 	return []SettingItem{
 		{Key: "appearance.show_reasoning", Label: "Show reasoning blocks", Category: "Appearance", Kind: SettingBool, Default: true},
+		{Key: "appearance.blocky", Label: "Blocky surfaces", Category: "Appearance", Kind: SettingBool, Default: false},
+		{Key: "appearance.blocky_items", Label: "Blocky elements", Category: "Appearance", Kind: SettingString, Default: "command,diff,user,model"},
 		{Key: "appearance.live_tty_lines", Label: "Live TTY window lines", Category: "Appearance", Kind: SettingString, Default: "5"},
 		{Key: "appearance.term_bg", Label: "Terminal pane background (#rrggbb, empty = none)", Category: "Appearance", Kind: SettingColor, Default: ""},
 	}
