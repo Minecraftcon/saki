@@ -24,6 +24,7 @@ RUN_TESTS="${RUN_TESTS:-0}"
 PKG="${PKG:-./cmd/saki}"
 LDFLAGS="${LDFLAGS:--s -w}"
 EXTRA_FLAGS="${EXTRA_FLAGS:-}"
+NETRESET="${NETRESET:-0}"
 
 usage() {
     cat <<EOF
@@ -38,6 +39,7 @@ Options:
                      linux/amd64, linux/arm64, linux/arm (v7), linux/riscv64, android/arm64
   --install          Install built binary (\$PREFIX/bin on Termux, /usr/local/bin or ~/.local/bin on Linux)
                      and the saki skill to ~/.agents/skills/saki/SKILL.md (only if missing or differs)
+  --netreset         Bundle the netwatch network-reset watcher (-tags netreset; auto-enabled on Android/Termux)
   --test             Run 'go test ./...' before building
   -h, --help         Show this help message
 
@@ -71,6 +73,8 @@ while [ $# -gt 0 ]; do
             BUILD_ALL=1; shift ;;
         --install)
             INSTALL=1; shift ;;
+        --netreset)
+            NETRESET=1; shift ;;
         --test)
             RUN_TESTS=1; shift ;;
         -h|--help)
@@ -130,18 +134,25 @@ build_one() {
     if [ "$os" = "android" ] || [ "$IS_TERMUX" -eq 1 ] || [ "$arch" = "arm" ]; then
         vcs_flag="-buildvcs=false"
     fi
+    tags_flag=""
+    if [ "$os" = "android" ] || [ "$IS_TERMUX" -eq 1 ] || [ "$NETRESET" = "1" ]; then
+        case " $EXTRA_FLAGS " in
+            *"netreset"*) ;;
+            *) tags_flag="-tags netreset" ;;
+        esac
+    fi
     if [ "$arch" = "arm" ] && [ -z "${CGO_ENABLED:-}" ]; then
         cgo=1
     fi
-    echo "Building $out (GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo${arm:+ GOARM=$arm}${vcs_flag:+ $vcs_flag})..."
+    echo "Building $out (GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo${arm:+ GOARM=$arm}${vcs_flag:+ $vcs_flag}${tags_flag:+ $tags_flag})..."
 
     # shellcheck disable=SC2086
     if [ "$arch" = "arm" ] && [ -n "$arm" ]; then
         CGO_ENABLED="$cgo" GOOS="$os" GOARCH="$arch" GOARM="$arm" \
-            go build -trimpath $vcs_flag -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
+            go build -trimpath $vcs_flag $tags_flag -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
     else
         CGO_ENABLED="$cgo" GOOS="$os" GOARCH="$arch" \
-            go build -trimpath $vcs_flag -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
+            go build -trimpath $vcs_flag $tags_flag -ldflags "$LDFLAGS" $EXTRA_FLAGS -o "$out" "$PKG"
     fi
 }
 

@@ -1,7 +1,9 @@
 package netx
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +116,40 @@ func TestDNSServersIncludePublicFallback(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("DNSServers = %v, want public fallback 1.1.1.1:53 appended", got)
+	}
+}
+
+func TestConstrainNetworkFamily(t *testing.T) {
+	if got := constrainNetworkFamily("tcp", true, false); got != "tcp4" {
+		t.Fatalf("tcp (v4 only) = %q, want tcp4", got)
+	}
+	if got := constrainNetworkFamily("tcp", false, true); got != "tcp6" {
+		t.Fatalf("tcp (v6 only) = %q, want tcp6", got)
+	}
+	if got := constrainNetworkFamily("tcp6", true, false); got != "" {
+		t.Fatalf("tcp6 (v4 only) = %q, want empty", got)
+	}
+	if got := constrainNetworkFamily("tcp4", false, true); got != "" {
+		t.Fatalf("tcp4 (v6 only) = %q, want empty", got)
+	}
+	if got := constrainNetworkFamily("tcp", true, true); got != "tcp" {
+		t.Fatalf("tcp (dual) = %q, want tcp", got)
+	}
+}
+
+func TestDialEgressMissingInterfaceClearError(t *testing.T) {
+	_, err := dialEgress(context.Background(), "ccmni99-missing", "tcp", "1.1.1.1:443")
+	if err == nil || !strings.Contains(err.Error(), "ccmni99-missing") {
+		t.Fatalf("dialEgress missing iface = %v, want clear error naming interface", err)
+	}
+}
+
+func TestOnNetworkResetBumpsEpoch(t *testing.T) {
+	before := netEpoch.Load()
+	tr := Transport().(*http.Transport)
+	_ = tr
+	onNetworkReset()
+	if after := netEpoch.Load(); after != before+1 {
+		t.Fatalf("netEpoch = %d, want %d", after, before+1)
 	}
 }

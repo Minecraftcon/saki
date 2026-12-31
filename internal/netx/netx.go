@@ -33,6 +33,34 @@ import (
 	"time"
 )
 
+var (
+	netEpoch      atomic.Uint64
+	transportsMu  sync.Mutex
+	transportsReg []*http.Transport
+)
+
+func registerTransport(tr *http.Transport) {
+	if tr == nil {
+		return
+	}
+	transportsMu.Lock()
+	defer transportsMu.Unlock()
+	if len(transportsReg) >= 64 {
+		transportsReg = transportsReg[1:]
+	}
+	transportsReg = append(transportsReg, tr)
+}
+
+func onNetworkReset() {
+	netEpoch.Add(1)
+	transportsMu.Lock()
+	trs := append([]*http.Transport(nil), transportsReg...)
+	transportsMu.Unlock()
+	for _, tr := range trs {
+		tr.CloseIdleConnections()
+	}
+}
+
 // EnvVar is the environment variable naming the egress interface.
 const EnvVar = "SAKI_INTERFACE"
 
@@ -55,52 +83,84 @@ const (
 // InterfaceName returns the configured egress interface name, if any.
 func InterfaceName() string { return os.Getenv(EnvVar) }
 
-// Resolve validates an interface name and returns the preferred source
-// address on it: a global IPv4 address first, then a global IPv6
-// address, then any loopback address.
-func Resolve(name string) (net.IP, error) {
+// IfaceAddrs holds the usable addresses discovered on a network interface.
+type IfaceAddrs struct {
+	V4   net.IP
+	V6   net.IP
+	Loop net.IP
+	Up   bool
+}
+
+func extractIP(a net.Addr) net.IP {
+	switch v := a.(type) {
+	case *net.IPNet:
+		return v.IP
+	case *net.IPAddr:
+		return v.IP
+	default:
+		return nil
+	}
+}
+
+// ResolveAddrs validates an interface name and returns its current usable
+// IPv4, IPv6, and loopback addresses. It fails with a clear error if the
+// interface is down or has no usable IPv4/IPv6/loopback address.
+func ResolveAddrs(name string) (IfaceAddrs, error) {
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
-		return nil, fmt.Errorf("network interface %q: %w", name, err)
+		return IfaceAddrs{}, fmt.Errorf("network interface %q: %w", name, err)
+	}
+	up := iface.Flags&net.FlagUp != 0
+	if !up {
+		return IfaceAddrs{}, fmt.Errorf("network interface %q is down (network reset in progress?)", name)
 	}
 	addrs, err := iface.Addrs()
 	if err != nil {
-		return nil, fmt.Errorf("network interface %q addresses: %w", name, err)
+		return IfaceAddrs{}, fmt.Errorf("network interface %q addresses: %w", name, err)
 	}
-	var v4, v6, loop net.IP
+	var out IfaceAddrs
+	out.Up = up
 	for _, a := range addrs {
-		var ip net.IP
-		switch v := a.(type) {
-		case *net.IPNet:
-			ip = v.IP
-		case *net.IPAddr:
-			ip = v.IP
-		}
+		ip := extractIP(a)
 		if ip == nil {
 			continue
 		}
 		switch {
 		case ip.IsLoopback():
-			if loop == nil {
-				loop = ip
+			if out.Loop == nil {
+				out.Loop = ip
 			}
 		case ip.To4() != nil:
-			if v4 == nil {
-				v4 = ip
+			if out.V4 == nil {
+				out.V4 = ip
 			}
 		case ip.IsGlobalUnicast():
-			if v6 == nil {
-				v6 = ip
+			if out.V6 == nil {
+				out.V6 = ip
 			}
 		}
 	}
+	if out.V4 == nil && out.V6 == nil && out.Loop == nil {
+		return IfaceAddrs{}, fmt.Errorf("network interface %q has no usable IPv4 or IPv6 address (network reset in progress?)", name)
+	}
+	return out, nil
+}
+
+// Resolve validates an interface name and returns the preferred source
+// address on it: a global IPv4 address first, then a global IPv6
+// address, then any loopback address.
+func Resolve(name string) (net.IP, error) {
+	addrs, err := ResolveAddrs(name)
+	if err != nil {
+		return nil, err
+	}
 	switch {
-	case v4 != nil:
-		return v4, nil
-	case v6 != nil:
-		return v6, nil
-	case loop != nil:
-		return loop, nil
+	case addrs.V4 != nil:
+		return addrs.V4, nil
+	case addrs.V6 != nil:
+		return addrs.V6, nil
+	case addrs.Loop != nil:
+		return addrs.Loop, nil
 	}
 	return nil, fmt.Errorf("network interface %q has no usable IP address", name)
 }
@@ -180,6 +240,16 @@ func DNSServers(localIP net.IP) []string {
 	}
 	if localIP != nil && localIP.To4() == nil {
 		add(publicDNSv6)
+	} else if localIP != nil && localIP.To4() != nil {
+		add(publicDNSv4)
+	} else if netWatchActive() {
+		hasV4, hasV6 := activeAddressFamilies()
+		if hasV4 {
+			add(publicDNSv4)
+		}
+		if hasV6 {
+			add(publicDNSv6)
+		}
 	} else {
 		add(publicDNSv4)
 	}
@@ -279,6 +349,7 @@ func loadRootCAs() *x509.CertPool {
 // interface's address so an unreachable-via-default-route host can
 // still be reached and its failure surfaces in seconds, not minutes.
 func Transport() http.RoundTripper {
+	startNetWatch()
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSHandshakeTimeout = tlsTimeout
 	tr.ResponseHeaderTimeout = 60 * time.Second
@@ -286,26 +357,154 @@ func Transport() http.RoundTripper {
 	tr.ExpectContinueTimeout = 5 * time.Second
 	tr.TLSClientConfig = &tls.Config{RootCAs: rootCAPool()}
 
-	var localIP net.IP
-	if name := InterfaceName(); name != "" {
-		ip, err := Resolve(name)
-		if err != nil {
-			// Constructors using Transport have no error return;
-			// Validate is called up-front in main so a bad name
-			// fails fast there. Fall through with unbound dialing
-			// plus the fallback resolver.
-			localIP = nil
-		} else {
-			localIP = ip
-		}
+	ifaceName := InterfaceName()
+	registerTransport(tr)
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialEgress(ctx, ifaceName, network, addr)
 	}
-	tr.DialContext = (&net.Dialer{
+	return tr
+}
+
+func dialEgress(ctx context.Context, ifaceName, network, addr string) (net.Conn, error) {
+	if ifaceName == "" {
+		if netWatchActive() && !isLoopbackAddr(addr) {
+			hasV4, hasV6 := activeAddressFamilies()
+			if !hasV4 && !hasV6 {
+				return nil, fmt.Errorf("no active IPv4 or IPv6 network interface is up (network reset in progress?)")
+			}
+			network = constrainNetworkFamily(network, hasV4, hasV6)
+			if network == "" {
+				return nil, fmt.Errorf("requested address family unavailable: no active %s address", addr)
+			}
+		}
+		d := &net.Dialer{
+			Timeout:   dialTimeout,
+			KeepAlive: 30 * time.Second,
+			Resolver:  egressResolver(nil),
+		}
+		return d.DialContext(ctx, network, addr)
+	}
+
+	addrs, err := ResolveAddrs(ifaceName)
+	if err != nil {
+		return nil, err
+	}
+	hasV4 := addrs.V4 != nil || (addrs.Loop != nil && addrs.Loop.To4() != nil)
+	hasV6 := addrs.V6 != nil || (addrs.Loop != nil && addrs.Loop.To4() == nil)
+
+	pickIP := func(v4 bool) net.IP {
+		if v4 {
+			if addrs.V4 != nil {
+				return addrs.V4
+			}
+			if addrs.Loop != nil && addrs.Loop.To4() != nil {
+				return addrs.Loop
+			}
+			return nil
+		}
+		if addrs.V6 != nil {
+			return addrs.V6
+		}
+		if addrs.Loop != nil && addrs.Loop.To4() == nil {
+			return addrs.Loop
+		}
+		return nil
+	}
+
+	switch network {
+	case "tcp4", "udp4":
+		ip := pickIP(true)
+		if ip == nil {
+			return nil, fmt.Errorf("network interface %q has no usable IPv4 address", ifaceName)
+		}
+		return dialWithLocal(ctx, network, addr, ip)
+	case "tcp6", "udp6":
+		ip := pickIP(false)
+		if ip == nil {
+			return nil, fmt.Errorf("network interface %q has no usable IPv6 address", ifaceName)
+		}
+		return dialWithLocal(ctx, network, addr, ip)
+	default:
+		// Dual-stack ("tcp" / "udp"): only dial address families that
+		// actually exist on the interface, falling back cleanly if one
+		// family fails on reset.
+		if hasV4 && hasV6 {
+			v4Net, v6Net := familyPair(network)
+			conn, v4Err := dialWithLocal(ctx, v4Net, addr, pickIP(true))
+			if v4Err == nil {
+				return conn, nil
+			}
+			conn6, v6Err := dialWithLocal(ctx, v6Net, addr, pickIP(false))
+			if v6Err == nil {
+				return conn6, nil
+			}
+			return nil, fmt.Errorf("egress via %q failed (ipv4: %v; ipv6: %v)", ifaceName, v4Err, v6Err)
+		}
+		if hasV4 {
+			v4Net, _ := familyPair(network)
+			return dialWithLocal(ctx, v4Net, addr, pickIP(true))
+		}
+		if hasV6 {
+			_, v6Net := familyPair(network)
+			return dialWithLocal(ctx, v6Net, addr, pickIP(false))
+		}
+		return nil, fmt.Errorf("network interface %q has no usable IPv4 or IPv6 address", ifaceName)
+	}
+}
+
+func dialWithLocal(ctx context.Context, network, addr string, localIP net.IP) (net.Conn, error) {
+	d := &net.Dialer{
 		Timeout:   dialTimeout,
 		KeepAlive: 30 * time.Second,
 		LocalAddr: tcpAddr(localIP),
 		Resolver:  egressResolver(localIP),
-	}).DialContext
-	return tr
+	}
+	return d.DialContext(ctx, network, addr)
+}
+
+func familyPair(network string) (v4Net, v6Net string) {
+	if strings.HasPrefix(network, "udp") {
+		return "udp4", "udp6"
+	}
+	return "tcp4", "tcp6"
+}
+
+func constrainNetworkFamily(network string, hasV4, hasV6 bool) string {
+	switch network {
+	case "tcp4", "udp4":
+		if !hasV4 {
+			return ""
+		}
+		return network
+	case "tcp6", "udp6":
+		if !hasV6 {
+			return ""
+		}
+		return network
+	case "tcp", "udp":
+		if hasV4 && !hasV6 {
+			return network + "4"
+		}
+		if hasV6 && !hasV4 {
+			return network + "6"
+		}
+		return network
+	default:
+		return network
+	}
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func tcpAddr(ip net.IP) net.Addr {
