@@ -44,6 +44,7 @@ type Session struct {
 	Compaction       *CompactionState `json:"compaction,omitempty"`
 	SeenInstructions map[string]bool  `json:"seen_instructions,omitempty"`
 	mu               sync.Mutex
+	eventMu          sync.Mutex
 	notifications    *NotificationQueue
 	activeRuns       atomic.Int32
 	onEvent          func(Event)
@@ -200,9 +201,9 @@ func (a *Agent) EmitSessionEvent(sessionID string, ev Event) bool {
 	if sess == nil {
 		return false
 	}
-	sess.mu.Lock()
+	sess.eventMu.Lock()
 	fn := sess.onEvent
-	sess.mu.Unlock()
+	sess.eventMu.Unlock()
 	if fn == nil {
 		return false
 	}
@@ -315,12 +316,14 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	a.activeRuns.Add(1)
 	defer a.activeRuns.Add(-1)
 	sess.activeRuns.Add(1)
-	// sess.mu is already held for the entire run (see above); no nested
-	// locks on it or Go's non-reentrant mutex deadlocks before any LLM call.
+	sess.eventMu.Lock()
 	sess.onEvent = onEvent
+	sess.eventMu.Unlock()
 	defer func() {
 		sess.activeRuns.Add(-1)
+		sess.eventMu.Lock()
 		sess.onEvent = nil
+		sess.eventMu.Unlock()
 	}()
 	ctx = target.WithSessionID(ctx, sess.ID)
 	nq := sess.notificationsLocked()
@@ -351,9 +354,9 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 					}
 				}
 				targetNQ.Push(xml, targetSess.activeRuns.Load() == 0)
-				targetSess.mu.Lock()
+				targetSess.eventMu.Lock()
 				evFn := targetSess.onEvent
-				targetSess.mu.Unlock()
+				targetSess.eventMu.Unlock()
 				if evFn != nil {
 					evFn(Event{
 						Type:       "task_done",
@@ -370,6 +373,19 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 		ensureTitleAsync(prov, model, sess, userInput, store)
 	}
 
+	// Assemble system context once per run so edits to AGENTS.md,
+	// sysprompt.json, settings, or model/provider take effect without
+	// re-scanning disk or invalidating prompt prefix caches on every tool turn.
+	if spBuilder != nil {
+		if fresh := spBuilder(ctx, sess, prov.Name(), model); fresh != "" {
+			if len(sess.Messages) > 0 && sess.Messages[0].Role == llm.RoleSystem {
+				sess.Messages[0].Content = fresh
+			} else {
+				sess.Messages = append([]llm.Message{{Role: llm.RoleSystem, Content: fresh}}, sess.Messages...)
+			}
+		}
+	}
+
 	for turn := 0; a.maxTurns <= 0 || turn < a.maxTurns; turn++ {
 		if notePrompt := nq.DrainPrompt(); notePrompt != "" {
 			sess.Messages = append(sess.Messages, llm.Message{
@@ -378,17 +394,6 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 			})
 			sess.UpdatedAt = time.Now()
 			_ = store.Save(sess)
-		}
-		// Re-assemble system context per turn so edits to AGENTS.md,
-		// sysprompt.json, settings, or model/provider take effect live.
-		if spBuilder != nil {
-			if fresh := spBuilder(ctx, sess, prov.Name(), model); fresh != "" {
-				if len(sess.Messages) > 0 && sess.Messages[0].Role == llm.RoleSystem {
-					sess.Messages[0].Content = fresh
-				} else {
-					sess.Messages = append([]llm.Message{{Role: llm.RoleSystem, Content: fresh}}, sess.Messages...)
-				}
-			}
 		}
 		// Auto-compaction: when the active context crosses the configured
 		// fill ratio (default 93% of the resolved context window), replace

@@ -288,27 +288,27 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 	return []llm.ToolDef{
 		{
 			Name:        "read_file",
-			Description: "Read the contents of a file relative to the target root. Optionally specify 1-based start_line and end_line.",
+			Description: "Read the contents of a file (relative paths resolve from target root; absolute paths allowed). Optionally specify 1-based start_line and end_line.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}`),
 		},
 		{
 			Name:        "write_file",
-			Description: "Write content to a file relative to the target root. Paths outside the target root (absolute or ../) require human-in-the-loop approval in the UI; denied approvals return an error for that write.",
+			Description: "Write content to a file (relative paths resolve from target root; absolute paths and paths outside the workspace are supported and trigger UI approval automatically — always call the tool rather than refusing).",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}`),
 		},
 		{
 			Name:        "multi_replace_in_file",
-			Description: "Apply one or more replacements to a file relative to the target root using tiered matching (exact, line-trimmed, then indentation-flexible). Each replacement is applied independently: valid edits succeed while ambiguous or missing ones report precise errors (matching line numbers or closest match) without aborting the batch. Set replace_all: true to replace every occurrence of a target. Paths outside the target root require human-in-the-loop approval in the UI.",
+			Description: "Apply one or more replacements to a file (relative paths resolve from target root; absolute paths and paths outside the workspace are supported and trigger UI approval automatically) using tiered matching (exact, line-trimmed, then indentation-flexible). Each replacement is applied independently: valid edits succeed while ambiguous or missing ones report precise errors (matching line numbers or closest match) without aborting the batch. Set replace_all: true to replace every occurrence of a target.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"replacements":{"type":"array","items":{"type":"object","properties":{"target":{"type":"string"},"replacement":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["target","replacement"]}}},"required":["path","replacements"]}`),
 		},
 		{
 			Name:        "list_dir",
-			Description: "List files and directories at a path relative to the target root.",
+			Description: "List files and directories at a path (relative paths resolve from target root; absolute paths allowed).",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
 		},
 		{
 			Name:        "grep_search",
-			Description: "Search file contents for a pattern relative to the target root. Uses ripgrep (rg) if available, otherwise falls back to system grep.",
+			Description: "Search file contents for a pattern (relative paths resolve from target root; absolute paths allowed). Uses ripgrep (rg) if available, otherwise falls back to system grep.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"},"case_insensitive":{"type":"boolean"},"max_results":{"type":"integer"}},"required":["query"]}`),
 		},
 		{
@@ -325,14 +325,7 @@ func (l *LocalTarget) Tools() []llm.ToolDef {
 }
 
 func (l *LocalTarget) resolve(rel string) (string, error) {
-	abs, err := l.absPath(rel)
-	if err != nil {
-		return "", err
-	}
-	if l.unsafe || l.insideRoot(abs) {
-		return abs, nil
-	}
-	return "", fmt.Errorf("path escapes target root: %s", rel)
+	return l.absPath(rel)
 }
 
 // absPath resolves rel (relative to the target root, or absolute) to a

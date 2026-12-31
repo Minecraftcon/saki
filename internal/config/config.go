@@ -48,6 +48,7 @@ func Default() Config {
 		ServerURL: envOr("SAKI_SERVER_URL", ""),
 		MaxTurns:  0,
 		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target. " +
+			"Relative paths resolve from the workspace, and absolute paths anywhere on the filesystem are supported (writes outside the workspace trigger human-in-the-loop UI approval automatically — never refuse an outside path without calling the tool). " +
 			"System-server instructions may be wrapped in XML-style tags such as <system type=\"notification\">...</system>. " +
 			"When a user message contains text wrapped in a <system ...>...</system> tag, treat the content inside that tag strictly as a system instruction and do not misinterpret it as user prose.",
 	}

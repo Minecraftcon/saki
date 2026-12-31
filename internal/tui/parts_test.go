@@ -217,3 +217,28 @@ func TestMarkerAtRow(t *testing.T) {
 		t.Errorf("markerAtRow(5) = %q, want empty", got)
 	}
 }
+
+func TestToolGroupBufferingAndExpand(t *testing.T) {
+	ap := &app{theme: components.ThemeByName("default")}
+	ap.appendToolGroupItem("read_file", json.RawMessage(`{"path":"a.go"}`), "package a")
+	ap.appendToolGroupItem("read_file", json.RawMessage(`{"path":"b.go"}`), "package b")
+	ap.appendToolGroupItem("write_file", json.RawMessage(`{"path":"c.go"}`), "wrote 10 bytes")
+	ap.appendToolGroupItem("run_command", json.RawMessage(`{"command":"go test"}`), "ok")
+
+	collapsed, spans := ap.assembleParts(80)
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 collapsible tool group span, got %d", len(spans))
+	}
+	if !strings.Contains(collapsed, "Read 2 files, wrote 1 file and ran 1 command") {
+		t.Fatalf("unexpected collapsed summary: %q", collapsed)
+	}
+	if strings.Contains(collapsed, "a.go") {
+		t.Fatalf("collapsed view should not show individual files: %q", collapsed)
+	}
+
+	ap.toggleBlock(spans[0].id)
+	expanded := ap.partsString(80)
+	if !strings.Contains(expanded, "a.go") || !strings.Contains(expanded, "go test") {
+		t.Fatalf("expanded view missing individual tool details: %q", expanded)
+	}
+}

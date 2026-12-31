@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,8 +59,4 @@ func preseenInstructionPaths(targetDir string, sessSeen map[string]bool) []strin
 		paths = append(paths, filepath.Join(targetDir, "AGENTS.md"))
 	}
 	return paths
-}
-
-func fmtEnvNote(key, val string) string {
-	return fmt.Sprintf("\n  %s: %s", key, val)
 }

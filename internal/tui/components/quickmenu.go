@@ -153,17 +153,15 @@ func (m *OutsideWriteQuickMenu) Render(t Theme, width int) []string {
 		}
 		lines = append(lines, layout.Fit(fmt.Sprintf("  %s%s%s%s", t.Dim, prefix, path, Reset)))
 	} else {
-		// Clamp the path to the available width (keep the tail — the filename
-		// end is the informative part for deep paths). The header prefix
-		// ("  HIL approvalOutside workspace write ") is ~38 visible cells.
-		maxPath := width - 40
+		maxPath := width - 6
 		if maxPath < 12 {
 			maxPath = 12
 		}
 		if r := []rune(path); len(r) > maxPath && maxPath > 1 {
 			path = "…" + string(r[len(r)-maxPath+1:])
 		}
-		lines = append(lines, fmt.Sprintf("  %sOutside workspace write%s %s%s%s", t.Gradient("HIL approval"), Reset, t.Dim, path, Reset))
+		lines = append(lines, fmt.Sprintf("  %s %s·%s %sOutside workspace write%s", t.Gradient("HIL approval"), t.Dim, Reset, t.Bold, Reset))
+		lines = append(lines, fmt.Sprintf("  %s%s%s", t.Dim, path, Reset))
 	}
 	for i, opt := range OutsideWriteOptions {
 		var line string

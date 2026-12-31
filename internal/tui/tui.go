@@ -818,11 +818,23 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 				delete(ap.pendingArgs, ev.ToolCall.ID)
 			}
 		}
-		// Collapsible outputs (run_command, diffs) become tap-toggle
-		// markers; everything else renders inline as before.
-		if !ap.appendToolBlock(ev.ToolName, args, ev.ToolResult) {
-			w, _ := ap.sv.Screen.Size()
-			ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+		// Buffer consecutive tool results into a live collapsible summary
+		// group (click/tap to expand); verbose mode shows each call inline.
+		if ap.opts.Verbose {
+			if !ap.appendToolBlock(ev.ToolName, args, ev.ToolResult) {
+				w, _ := ap.sv.Screen.Size()
+				ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+			}
+		} else if !ap.appendToolGroupItem(ev.ToolName, args, ev.ToolResult) {
+			if !ap.appendToolBlock(ev.ToolName, args, ev.ToolResult) {
+				w, _ := ap.sv.Screen.Size()
+				ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+			}
+		}
+		if last := ap.lastPart(); last != nil && last.kind == partToolGroup {
+			if s := formatToolGroupSummary(last.group); s != "" {
+				ap.statusMsg = s
+			}
 		}
 		if ev.ToolName == "run_command" && strings.Contains(ev.ToolResult, `"status": "backgrounded"`) {
 			var bg struct {

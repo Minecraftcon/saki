@@ -1,0 +1,4 @@
+This is a newly created file.
+
+It lives in ~/test.
+This line has been edited via the write edit tool.

@@ -34,8 +34,16 @@ const (
 	partRaw partKind = iota
 	partReasoning
 	partTool
+	partToolGroup
 	partBackground
 )
+
+type toolGroupItem struct {
+	name    string
+	args    json.RawMessage
+	result  string
+	verbose bool
+}
 
 type part struct {
 	kind partKind
@@ -54,6 +62,7 @@ type part struct {
 	args    json.RawMessage
 	result  string
 	verbose bool
+	group   []toolGroupItem
 
 	overrideKey string // collapsible parts: content-hash expand override key
 	taskID      string // partBackground
@@ -181,7 +190,7 @@ func (ap *app) assembleParts(width int) (string, []collapsibleSpan) {
 		if s != "" && !strings.HasSuffix(s, "\n") {
 			end++
 		}
-		if p.kind == partReasoning || p.kind == partTool {
+		if p.kind == partReasoning || p.kind == partTool || p.kind == partToolGroup {
 			spans = append(spans, collapsibleSpan{id: p.id, start: start, end: end})
 		}
 		curLine = start + n
@@ -214,9 +223,12 @@ func (ap *app) renderPart(p *part, width int) string {
 		return p.cacheVal
 	}
 	var rendered string
-	if p.kind == partReasoning {
+	switch p.kind {
+	case partReasoning:
 		rendered = ap.formatReasoningBlock(p.text, p.secs, eff, width, false)
-	} else {
+	case partToolGroup:
+		rendered = ap.formatToolGroupBlock(p.group, eff, width)
+	default:
 		rendered = components.FormatToolResultView(p.name, p.args, p.result, p.verbose, eff, ap.theme, width)
 	}
 	p.cacheKey = key
@@ -369,6 +381,102 @@ func (ap *app) finalizeLiveReasoning(finalText string) {
 	p.overrideKey = finalKey
 	ap.liveReasoning = nil
 	ap.partsGen++
+}
+
+func (ap *app) appendToolGroupItem(name string, args json.RawMessage, result string) bool {
+	if name == "set_session_name" || name == "finish_response" || name == "enter_edit_mode" {
+		return false
+	}
+	item := toolGroupItem{
+		name:    name,
+		args:    append([]byte(nil), args...),
+		result:  result,
+		verbose: ap.opts.Verbose,
+	}
+	if last := ap.lastPart(); last != nil && last.kind == partToolGroup {
+		last.group = append(last.group, item)
+		last.cacheKey = ""
+		ap.hashWrite(name + result)
+		ap.partsGen++
+		ap.partsApproxLen += len(result) + 32
+		ap.trimPartsIfNeeded()
+		return true
+	}
+	key := ap.nextPartID("tgk")
+	ap.appendPart(&part{
+		kind:        partToolGroup,
+		id:          ap.nextPartID("tg"),
+		overrideKey: key,
+		group:       []toolGroupItem{item},
+	})
+	return true
+}
+
+func formatToolGroupSummary(items []toolGroupItem) string {
+	var reads, writes, runs, lists, greps, webs, others int
+	for _, it := range items {
+		switch it.name {
+		case "read_file":
+			reads++
+		case "write_file", "multi_replace_in_file":
+			writes++
+		case "run_command":
+			runs++
+		case "list_dir":
+			lists++
+		case "grep_search":
+			greps++
+		case "web":
+			webs++
+		default:
+			others++
+		}
+	}
+	var parts []string
+	add := func(n int, capVerb, lowVerb, singular, plural string) {
+		if n <= 0 {
+			return
+		}
+		v := capVerb
+		if len(parts) > 0 {
+			v = lowVerb
+		}
+		if n == 1 {
+			parts = append(parts, fmt.Sprintf("%s 1 %s", v, singular))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %d %s", v, n, plural))
+		}
+	}
+	add(reads, "Read", "read", "file", "files")
+	add(writes, "Wrote", "wrote", "file", "files")
+	add(runs, "Ran", "ran", "command", "commands")
+	add(lists, "Listed", "listed", "dir", "dirs")
+	add(greps, "Searched", "searched", "pattern", "patterns")
+	add(webs, "Fetched", "fetched", "web query", "web queries")
+	add(others, "Executed", "executed", "tool", "tools")
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	case 2:
+		return parts[0] + " and " + parts[1]
+	default:
+		return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+	}
+}
+
+func (ap *app) formatToolGroupBlock(items []toolGroupItem, expanded bool, width int) string {
+	summary := formatToolGroupSummary(items)
+	if !expanded {
+		return fmt.Sprintf("  %s·%s %s%s%s\n", ap.theme.Dim, reset, ap.theme.Dim, summary, reset)
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("  %s·%s %s%s%s\n", ap.theme.Accent, reset, ap.theme.Bold, summary, reset))
+	for _, it := range items {
+		sb.WriteString(components.FormatToolResultView(it.name, it.args, it.result, it.verbose, true, ap.theme, width))
+	}
+	return sb.String()
 }
 
 // appendToolBlock adds a tool result as a collapsible part when the

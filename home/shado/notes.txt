@@ -1,0 +1,5 @@
+Hello from saki!
+
+This file lives in home/shado.
+
+This line has been edited via the write edit tool in home.
