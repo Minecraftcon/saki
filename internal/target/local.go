@@ -513,7 +513,7 @@ func (l *LocalTarget) Execute(ctx context.Context, toolName string, args json.Ra
 			if end < 1 || end > len(lines) {
 				end = len(lines)
 			}
-			if start > len(lines) {
+			if start > len(lines) || start > end {
 				out = ""
 			} else {
 				out = strings.Join(lines[start-1:end], "\n")

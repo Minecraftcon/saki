@@ -759,6 +759,10 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		ap.appendTranscript(fmt.Sprintf("%s%s%s\n\n", dim, ev.Content, reset))
 	case "reasoning_delta":
 		ap.liveTurnChars += len([]rune(ev.Content))
+		if ap.toolVerbosity() == "simplified" {
+			ap.reasoningActive = true
+			return
+		}
 		if !ap.reasoningShown() {
 			return
 		}
@@ -885,7 +889,6 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		case "simplified":
 			if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" {
 				ap.turnToolItems = append(ap.turnToolItems, toolGroupItem{name: ev.ToolName, args: args, result: ev.ToolResult})
-				ap.appendToolGroupItem(ev.ToolName, args, ev.ToolResult)
 			}
 		default:
 			if !ap.appendToolGroupItem(ev.ToolName, args, ev.ToolResult) {
@@ -1089,6 +1092,37 @@ func (ap *app) draw() {
 		}
 	}
 
+	if ap.running && ap.toolVerbosity() == "simplified" {
+		secs := ap.spinTick / 20
+		arrow := ">"
+		if ap.expanded {
+			arrow = "v"
+		}
+		label := shimmerText(ap.theme, fmt.Sprintf("Working %ds %s", secs, arrow), ap.spinFrame)
+		if ap.spinnerEnabled() {
+			transcript += fmt.Sprintf("\n  %s %s\n", ap.theme.Gradient(brailleFrames[ap.spinFrame%len(brailleFrames)]), label)
+		} else {
+			transcript += fmt.Sprintf("\n  %s\n", label)
+		}
+		if ap.expanded {
+			for _, it := range ap.turnToolItems {
+				transcript += fmt.Sprintf("    %s· %s%s\n", ap.theme.Dim, it.name, reset)
+			}
+		} else {
+			summary := formatSimplifiedTurnSummary(ap.turnThoughts, ap.turnToolItems)
+			if ap.reasoningActive {
+				if summary != "" {
+					summary = "Still thinking · " + summary
+				} else {
+					summary = "Still thinking"
+				}
+			}
+			if summary != "" {
+				transcript += fmt.Sprintf("    %s└─ %s%s\n", ap.theme.Dim, summary, reset)
+			}
+		}
+	}
+
 	var promptRows [][]components.StyledCell
 	var extraRows [][]components.StyledCell
 	addExtra := func(line string) {
@@ -1097,26 +1131,7 @@ func (ap *app) draw() {
 
 	curRow, curCol := 0, 2
 	if ap.running {
-		if ap.toolVerbosity() == "simplified" {
-			secs := ap.spinTick / 20
-			arrow := ">"
-			if ap.expanded {
-				arrow = "v"
-			}
-			label := shimmerText(ap.theme, fmt.Sprintf("Working %ds %s", secs, arrow), ap.spinFrame)
-			if ap.spinnerEnabled() {
-				addExtra(fmt.Sprintf("%s %s", ap.theme.Gradient(brailleFrames[ap.spinFrame%len(brailleFrames)]), label))
-			} else {
-				addExtra(label)
-			}
-			if ap.expanded {
-				for _, it := range ap.turnToolItems {
-					addExtra(fmt.Sprintf("  %s· %s%s", ap.theme.Dim, it.name, reset))
-				}
-			} else if summary := formatSimplifiedTurnSummary(ap.turnThoughts, ap.turnToolItems); summary != "" {
-				addExtra(fmt.Sprintf("  %s└─ %s%s", ap.theme.Dim, summary, reset))
-			}
-		} else {
+		if ap.toolVerbosity() != "simplified" {
 			label := ap.statusMsg
 		if label == "" {
 			if ap.activeGoal != "" {
