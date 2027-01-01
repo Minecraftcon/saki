@@ -113,9 +113,9 @@ func (ap *app) appendRaw(s string) {
 }
 
 func (ap *app) trimPartsIfNeeded() {
-	const maxPartsBytes = 512 * 1024
-	const keepBytes = 256 * 1024
-	const minKeepParts = 50
+	const maxPartsBytes = 8 * 1024 * 1024
+	const keepBytes = 4 * 1024 * 1024
+	const minKeepParts = 100
 	if ap.partsApproxLen <= maxPartsBytes || len(ap.parts) <= minKeepParts {
 		return
 	}
