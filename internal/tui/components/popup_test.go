@@ -88,4 +88,13 @@ func TestBlockyThemeAndRender(t *testing.T) {
 	if !strings.Contains(block, "\033[39;49m"+bg) {
 		t.Fatalf("expected block bg re-applied after SGR 39;49 reset: %q", block)
 	}
+	wrapped := WrapANSI("\033[01;34mbackup\033[0m  \033[01;34mplaylists\033[0m  \033[01;34msaves\033[0m", 16)
+	if len(wrapped) != 2 {
+		t.Fatalf("expected 2 wrapped lines, got %d: %q", len(wrapped), wrapped)
+	}
+	for _, wl := range wrapped {
+		if len(ParseANSILine(wl, th.Base)) > 16 {
+			t.Fatalf("WrapANSI exceeded width 16: %q", wl)
+		}
+	}
 }

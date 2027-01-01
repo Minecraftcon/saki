@@ -209,6 +209,7 @@ type app struct {
 	lastDrawKey     string
 	streamRenderKey string
 	streamRenderVal string
+	lastModelText   string
 	// Async backend operations (model fetching): running off-loop,
 	// Esc-cancellable via fetchCancel, generation-guarded.
 	asyncCh     chan asyncResult
@@ -691,6 +692,13 @@ func (ap *app) modelMarkdownWidth(w int) int {
 // line separates it from whatever precedes it (tool calls/results,
 // thought blocks, user text) and one blank line follows it.
 func (ap *app) appendModelText(s string) {
+	if s == "" {
+		return
+	}
+	if ap.lastModelText == s {
+		return
+	}
+	ap.lastModelText = s
 	switch {
 	case ap.partsEndBlankLine():
 		// already exactly one blank line
@@ -4148,6 +4156,7 @@ func (ap *app) formatReasoningBlock(text string, secs int, expanded bool, width 
 }
 
 func (ap *app) formatUserBlock(text string) string {
+	ap.lastModelText = ""
 	if ap.theme.IsBlocky("user") {
 		w := ap.lastW
 		if w <= 0 {

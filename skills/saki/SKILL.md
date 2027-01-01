@@ -258,6 +258,8 @@ stored as **strings**.
 | `appearance.show_reasoning` | bool (`true`) | Appearance | Show reasoning blocks in transcript |
 | `appearance.live_tty_lines` | string (`"5"`) | Appearance | Tail lines shown in live/background TTY blocks |
 | `appearance.term_bg` | color (`""`) | Appearance | Split-terminal pane background, `#rrggbb` (e.g. `#1a1b26`); empty = terminal default. Edited via the touch colour picker in `/settings` (SV square + hue strip below it; drag/slider + Save/Clear buttons). Cells with their own bg keep it |
+| `appearance.blocky` | bool (`false`) | Appearance | Render OpenCode-style solid shaded blocks (`▌` bar + tinted surface) instead of `┌─/│/└─` boxes; overrides theme default when set |
+| `appearance.blocky_items` | string (`"command,diff,user,model"`) | Appearance | Comma-separated elements rendered as blocks (`command`, `diff`, `user`, `model`, or `all`) |
 | `tools.verbose` | bool (`false`) | Tools | Verbose tool-call/result rendering (same as `-v`) |
 | `tools.default_timeout_s` | string (`"5"`) | Tools | `run_command` foreground window before auto-background (1–30) |
 | `tools.max_results` | string (`"50"`) | Tools | Default `grep_search` result cap |
@@ -461,7 +463,7 @@ anthropic→`{ANTHROPIC_API_KEY}`, gemini→`{GEMINI_API_KEY}` (matched by kind/
 
 ## 6. Themes — creating your own
 
-Built-ins: `default`, `warm-mono`, `nord`, `catppuccin`, `ember`.
+Built-ins: `default`, `opencode-dark` (blocky), `nord`, `catppuccin`, `opencode-carbon` (blocky), `colorblind`, `ember`.
 Select via `/settings` → Appearance → Theme (picker shows live previews and
 rescans custom themes each open), or set `appearance.theme` in `settings.json`.
 
@@ -472,7 +474,14 @@ theme **shadows a built-in of the same `name`**. Rules:
 - Required colors: `grad_from`, `grad_to`, `dim`, `bold`, `accent`, `error`.
 - Optional: `border` (defaults to dim color), `diff_add_fg`, `diff_add_bg`,
   `diff_del_fg`, `diff_del_bg` (each falls back to the `default` theme
-  individually), `glamour` (`"dark"` default; glamour style name).
+  individually), `term_bg` (terminal pane background), `block_bg` (base
+  blocky surface background; if omitted, blends `term_bg` toward `accent`),
+  `blocky` (`bool`), `blocky_items` (`["command", "diff", "user", "model"]`
+  or `["all"]`), `glamour` (`"dark"` default; glamour style name).
+- Blocky surfaces: `user` blocks tint `block_bg` toward `accent`, `command`
+  blocks (including live streaming TTY) darken slightly as a code well, and
+  `model` / `diff` blocks use `block_bg`. Every command/diff renders in its
+  own spaced block with ANSI-aware wrapping (`WrapANSI`).
 - Color formats: `"#rrggbb"`, `"rrggbb"`, `"#rgb"`, or `[r, g, b]` (0–255).
   Foreground/background ANSI is generated from these — theme files contain
   **no** raw ANSI escapes and no terminal-background overrides (foregrounds only).

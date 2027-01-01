@@ -284,6 +284,61 @@ func WrapRunes(text string, width int) []string {
 	return out
 }
 
+// WrapANSI wraps text containing ANSI SGR sequences (\033[...m) to at most
+// width visible runes per line without ever splitting an escape sequence.
+func WrapANSI(s string, width int) []string {
+	if width < 4 {
+		width = 4
+	}
+	var out []string
+	for _, raw := range strings.Split(strings.ReplaceAll(s, "\r", ""), "\n") {
+		if !strings.Contains(raw, "\033[") {
+			out = append(out, WrapRunes(raw, width)...)
+			continue
+		}
+		var cur strings.Builder
+		var activeSGR string
+		vis := 0
+		rs := []rune(raw)
+		for i := 0; i < len(rs); i++ {
+			if rs[i] == '\033' && i+1 < len(rs) && rs[i+1] == '[' {
+				j := i + 2
+				for j < len(rs) && !((rs[j] >= 'A' && rs[j] <= 'Z') || (rs[j] >= 'a' && rs[j] <= 'z')) {
+					j++
+				}
+				if j < len(rs) {
+					seq := string(rs[i : j+1])
+					if rs[j] == 'm' {
+						cur.WriteString(seq)
+						if seq == "\033[0m" || seq == "\033[m" {
+							activeSGR = ""
+						} else {
+							activeSGR += seq
+						}
+					}
+					i = j
+					continue
+				}
+			}
+			if vis >= width {
+				if activeSGR != "" {
+					cur.WriteString(Reset)
+				}
+				out = append(out, cur.String())
+				cur.Reset()
+				if activeSGR != "" {
+					cur.WriteString(activeSGR)
+				}
+				vis = 0
+			}
+			cur.WriteRune(rs[i])
+			vis++
+		}
+		out = append(out, cur.String())
+	}
+	return out
+}
+
 // blendRGB mixes a toward b by amt (0 = a, 1 = b).
 func blendRGB(a, b RGB, amt float64) RGB {
 	mix := func(x, y int) int { return int(float64(x) + (float64(y)-float64(x))*amt) }

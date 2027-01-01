@@ -202,7 +202,7 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 				}
 			}
 			bsb.WriteString(RenderBlockyLineWithBg(t, width, t.Accent, diffBg, ""))
-			return bsb.String()
+			return bsb.String() + "\n"
 		}
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("  %s┌─%s Edited %s%s%s\n", t.Dim, Reset, t.Accent, headerTarget, Reset))
@@ -342,10 +342,10 @@ func FormatToolResultView(name string, args json.RawMessage, result string, verb
 				}
 				for _, line := range lines {
 					line = strings.ReplaceAll(strings.ReplaceAll(line, "\t", "    "), "\r", "")
-					blockLines = append(blockLines, WrapRunes(line, blockInner)...)
+					blockLines = append(blockLines, WrapANSI(line, blockInner)...)
 				}
 			}
-			return RenderBlockyBlock(t, width, bar, "command", blockLines) + bgNote
+			return RenderBlockyBlock(t, width, bar, "command", blockLines) + bgNote + "\n"
 		}
 		var sb strings.Builder
 		if failed {
