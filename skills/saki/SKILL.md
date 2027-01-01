@@ -260,7 +260,7 @@ stored as **strings**.
 | `appearance.term_bg` | color (`""`) | Appearance | Split-terminal pane background, `#rrggbb` (e.g. `#1a1b26`); empty = terminal default. Edited via the touch colour picker in `/settings` (SV square + hue strip below it; drag/slider + Save/Clear buttons). Cells with their own bg keep it |
 | `appearance.blocky` | bool (`false`) | Appearance | Render OpenCode-style solid shaded blocks (`▌` bar + tinted surface) instead of `┌─/│/└─` boxes; overrides theme default when set |
 | `appearance.blocky_items` | string (`"command,diff,user,model"`) | Appearance | Comma-separated elements rendered as blocks (`command`, `diff`, `user`, `model`, or `all`) |
-| `tools.verbose` | bool (`false`) | Tools | Verbose tool-call/result rendering (same as `-v`) |
+| `tools.verbosity` | select (`Exact`) | Tools | Toolcall verbosity: `Exact` (grouped `Read X files, Wrote Y files`), `Verbose` (every call inline, same as `-v`), or `Simplified` (shimmer `Working Ns >` + `└─ N Thoughts, N Reads...` + turn-end `Context Used:` footer) |
 | `tools.default_timeout_s` | string (`"5"`) | Tools | `run_command` foreground window before auto-background (1–30) |
 | `tools.max_results` | string (`"50"`) | Tools | Default `grep_search` result cap |
 | `tools.max_diff_lines` | string (`"20"`) | Tools | Collapsed diff preview line cap |
