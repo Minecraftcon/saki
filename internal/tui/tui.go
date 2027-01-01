@@ -45,6 +45,7 @@ var commands = []slashCommand{
 	{name: "/compact", desc: "compact context (auto at 93% full)"},
 	{name: "/settings", desc: "configure module settings"},
 	{name: "/targets", desc: "list attached targets"},
+	{name: "/tasks", desc: "show planned tasks and step progress"},
 	{name: "/skills", desc: "list loaded skills"},
 	{name: "/tools", desc: "list available tools"},
 	{name: "/terminal", desc: "toggle split-screen terminal pane"},
@@ -185,7 +186,8 @@ type app struct {
 	reasoningActive bool
 	reasoningStart  time.Time
 	liveReasoning   *part // in-flight reasoning part (nil when not thinking)
-	runErrShown     bool  // an error event already surfaced this run
+	runErrShown     bool // an error event already surfaced this run
+	userCancelled   bool // true only when user pressed Esc x2 or Ctrl+C
 	// Live compaction streaming (compaction_delta events -> draw block).
 	compactionBuf    strings.Builder
 	compactionActive bool
@@ -209,9 +211,20 @@ type app struct {
 	lastDrawKey     string
 	streamRenderKey string
 	streamRenderVal string
+	streamRenderAt  time.Time
+	streamPrefixKey string
+	streamPrefixRaw string
+	streamPrefixVal string
 	lastModelText   string
-	turnThoughts    int
-	turnToolItems   []toolGroupItem
+	turnThoughts        int
+	turnToolItems       []toolGroupItem
+	workingItemExpanded map[int]bool
+	phaseSpinBase       int
+	activePlan          *agent.PlanState
+	activePopupTaskID   string
+	lastWakePoll        time.Time
+	wakePolling         bool
+	remoteWakeCh        chan string
 	// Async backend operations (model fetching): running off-loop,
 	// Esc-cancellable via fetchCancel, generation-guarded.
 	asyncCh     chan asyncResult
@@ -469,6 +482,21 @@ func Run(ctx context.Context, opts Options) error {
 
 		case <-ticker.C:
 			redraw := false
+			if !ap.running && ap.remote != nil && !ap.wakePolling && time.Since(ap.lastWakePoll) >= time.Second {
+				ap.lastWakePoll = time.Now()
+				ap.wakePolling = true
+				if ap.remoteWakeCh == nil {
+					ap.remoteWakeCh = make(chan string, 4)
+				}
+				sid := ap.sessionID
+				ch := ap.remoteWakeCh
+				go func() {
+					pctx, cancel := context.WithTimeout(ap.ctx, 2*time.Second)
+					prompt, _ := ap.remote.drainWake(pctx, sid)
+					cancel()
+					ch <- prompt
+				}()
+			}
 			if ap.running || ap.fetching || ap.streamDirty {
 				if ap.running || ap.fetching {
 					ap.spinFrame++
@@ -476,6 +504,21 @@ func Run(ctx context.Context, opts Options) error {
 				}
 				ap.streamDirty = false
 				redraw = true
+			}
+			if _, isPlan := ap.activeQuick.(*components.PlanQuickMenu); isPlan {
+				ap.spinFrame++
+				ap.spinTick++
+				if ap.spinTick%12 == 0 {
+					ap.refreshPlanQuickMenuData()
+				}
+				redraw = true
+			}
+			if ap.activePopup != nil && ap.activePopupTaskID != "" {
+				ap.spinTick++
+				if ap.spinTick%8 == 0 {
+					ap.refreshTaskOutputPopup()
+					redraw = true
+				}
 			}
 			if sv.TickAutoScroll() {
 				redraw = true
@@ -507,11 +550,39 @@ func Run(ctx context.Context, opts Options) error {
 				ap.streamDirty = true
 			}
 
+		case note := <-ap.remoteWakeCh:
+			ap.wakePolling = false
+			if note != "" && !ap.running && ap.remote != nil {
+				if line := ap.formatWakeNotification(note); line != "" {
+					ap.appendTranscript(line)
+				}
+				ap.running = true
+				ap.runErrShown = false
+				ap.userCancelled = false
+				ap.toolCount = 0
+				ap.statusMsg = ""
+				ap.toolStart = time.Time{}
+				runCtx, runCancel := context.WithCancel(ap.ctx)
+				ap.runCancel = runCancel
+				go func(prompt string) {
+					defer runCancel()
+					_, err := ap.remote.chatStream(runCtx, ap.sessionID, prompt, nil, func(ev agent.Event) {
+						agentEvents <- agentEvMsg{ev: ev}
+					})
+					agentDone <- err
+				}(note)
+				ap.draw()
+			}
+
 		case <-wakeCh:
 			if !ap.running && ap.remote == nil && ap.opts.Agent != nil {
 				if note := ap.opts.Agent.Notifications().DrainPrompt(); note != "" {
+					if line := ap.formatWakeNotification(note); line != "" {
+						ap.appendTranscript(line)
+					}
 					ap.running = true
 					ap.runErrShown = false
+					ap.userCancelled = false
 					ap.toolCount = 0
 					ap.statusMsg = ""
 					ap.toolStart = time.Time{}
@@ -540,7 +611,12 @@ func Run(ctx context.Context, opts Options) error {
 		case runErr := <-agentDone:
 			ap.finalizeLiveReasoning("")
 			ap.noteRunError(runErr)
+			if runErr != nil {
+				// Keep the surfaced error visible instead of wiping it via replaySession.
+				ap.pendingRecompose = false
+			}
 			ap.runErrShown = false
+			ap.userCancelled = false
 			ap.running = false
 			ap.runCancel = nil
 			if runErr == nil {
@@ -681,7 +757,10 @@ func (ap *app) appendTranscript(s string) {
 // agentDone case; runErrShown is reset at each run start and set
 // by the "error" event handler.
 func (ap *app) noteRunError(err error) {
-	if err == nil || ap.runErrShown || errors.Is(err, context.Canceled) {
+	if err == nil || ap.runErrShown {
+		return
+	}
+	if errors.Is(err, context.Canceled) && ap.userCancelled {
 		return
 	}
 	ap.runErrShown = true
@@ -806,6 +885,20 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 		} else if ev.ToolResult != "" {
 			ap.activeGoal = ev.ToolResult
 		}
+	case "plan":
+		var ps agent.PlanState
+		if json.Unmarshal([]byte(ev.Content), &ps) == nil {
+			ap.activePlan = &ps
+			ap.syncPlanQuickMenu()
+			if ev.ToolName == "create" {
+				ap.appendTranscript(ap.formatPlanCreated(&ps))
+			} else if ev.ToolResult == "done" {
+				ap.appendTranscript(ap.formatPlanStepDone(&ps, ev.ToolName))
+			}
+			if rs := ps.RunningStep(); rs != nil {
+				ap.statusMsg = fmt.Sprintf("Step %d: %s", rs.ID, rs.Title)
+			}
+		}
 	case "tool_batch":
 		ap.toolCount = ev.BatchSize
 		if ev.BatchSize > 1 {
@@ -923,6 +1016,25 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 	case "assistant":
 		ap.streaming = false
 		ap.streamBuf.Reset()
+		ap.streamRenderKey = ""
+		ap.streamRenderVal = ""
+		ap.streamPrefixKey = ""
+		ap.streamPrefixRaw = ""
+		ap.streamPrefixVal = ""
+		if ap.toolVerbosity() == "simplified" && (ap.turnThoughts > 0 || len(ap.turnToolItems) > 0) {
+			secs := (ap.spinTick - ap.phaseSpinBase) / 20
+			if len(ap.turnToolItems) > 0 {
+				for _, it := range ap.turnToolItems {
+					ap.appendToolGroupItem(it.name, it.args, it.result)
+				}
+			} else if summary := formatSimplifiedTurnSummary(ap.turnThoughts, nil); summary != "" {
+				ap.appendTranscript(fmt.Sprintf("\n  %sWorked for %ds >%s\n    %s└─ %s%s\n", ap.theme.Dim, secs, reset, ap.theme.Dim, summary, reset))
+			}
+			ap.turnThoughts = 0
+			ap.turnToolItems = nil
+			ap.workingItemExpanded = nil
+			ap.phaseSpinBase = ap.spinTick
+		}
 		if ap.markdownEnabled() {
 			w, _ := ap.sv.Screen.Size()
 			ap.appendModelText(ap.ui.MarkdownWidthThemed(ev.Content, ap.modelMarkdownWidth(w), ap.theme))
@@ -1066,34 +1178,12 @@ func (ap *app) draw() {
 	if ap.cmdLiveActive && ap.cmdLiveBuf.Len() > 0 {
 		transcript += ap.formatLiveTTY(ap.cmdLiveBuf.String(), cw)
 	}
-	if ap.streaming && ap.streamBuf.Len() > 0 {
-		blockyModel := ap.theme.IsBlocky("model")
-		if ap.markdownEnabled() {
-			// Cache the glamour render of the streaming buffer:
-			// spinner ticks re-enter draw() far more often than new
-			// tokens arrive, and re-rendering the whole partial
-			// reply each time is O(n^2) over a long stream.
-			streamText := ap.streamBuf.String()
-			cacheKey := fmt.Sprintf("%#v|%v|%d|%s", ap.theme, blockyModel, cw, streamText)
-			if ap.streamRenderKey != cacheKey {
-				rendered := ap.ui.MarkdownWidthThemed(streamText, ap.modelMarkdownWidth(cw), ap.theme)
-				if blockyModel {
-					rendered = components.RenderBlockyBlock(ap.theme, cw, ap.theme.Border, "model", strings.Split(strings.TrimRight(rendered, "\n"), "\n"))
-				}
-				ap.streamRenderVal = rendered
-				ap.streamRenderKey = cacheKey
-			}
-			transcript += "\n" + ap.streamRenderVal
-		} else if blockyModel {
-			lines := wrapPlainLines(ap.streamBuf.String(), components.BlockInnerWidth(cw))
-			transcript += "\n" + components.RenderBlockyBlock(ap.theme, cw, ap.theme.Border, "model", lines)
-		} else {
-			transcript += "\n" + ap.streamBuf.String()
-		}
-	}
-
 	if ap.running && ap.toolVerbosity() == "simplified" {
-		secs := ap.spinTick / 20
+		startLine := strings.Count(transcript, "\n")
+		secs := (ap.spinTick - ap.phaseSpinBase) / 20
+		if secs < 0 {
+			secs = 0
+		}
 		arrow := ">"
 		if ap.expanded {
 			arrow = "v"
@@ -1104,9 +1194,17 @@ func (ap *app) draw() {
 		} else {
 			transcript += fmt.Sprintf("\n  %s\n", label)
 		}
+		hdrEndLine := strings.Count(transcript, "\n")
 		if ap.expanded {
-			for _, it := range ap.turnToolItems {
-				transcript += fmt.Sprintf("    %s· %s%s\n", ap.theme.Dim, it.name, reset)
+			ap.blockSpans = append(ap.blockSpans, collapsibleSpan{id: "working_live", start: startLine, end: hdrEndLine})
+			for i, it := range ap.turnToolItems {
+				itStart := strings.Count(transcript, "\n")
+				itExp := ap.workingItemExpanded != nil && ap.workingItemExpanded[i]
+				transcript += components.FormatToolResultView(it.name, it.args, it.result, false, itExp, ap.theme, cw)
+				itEnd := strings.Count(transcript, "\n")
+				if itEnd > itStart {
+					ap.blockSpans = append(ap.blockSpans, collapsibleSpan{id: fmt.Sprintf("working_item_%d", i), start: itStart, end: itEnd})
+				}
 			}
 		} else {
 			summary := formatSimplifiedTurnSummary(ap.turnThoughts, ap.turnToolItems)
@@ -1120,6 +1218,32 @@ func (ap *app) draw() {
 			if summary != "" {
 				transcript += fmt.Sprintf("    %s└─ %s%s\n", ap.theme.Dim, summary, reset)
 			}
+			endLine := strings.Count(transcript, "\n")
+			ap.blockSpans = append(ap.blockSpans, collapsibleSpan{id: "working_live", start: startLine, end: endLine})
+		}
+	}
+
+	if ap.streaming && ap.streamBuf.Len() > 0 {
+		blockyModel := ap.theme.IsBlocky("model")
+		if ap.markdownEnabled() {
+			// Cache the glamour render of the streaming buffer:
+			// spinner ticks re-enter draw() far more often than new
+			// tokens arrive, and re-rendering the whole partial
+			// reply each time is O(n^2) over a long stream.
+			streamText := ap.streamBuf.String()
+			cacheKey := fmt.Sprintf("%#v|%v|%d|%s", ap.theme, blockyModel, cw, streamText)
+			if ap.streamRenderKey != cacheKey && (ap.streamRenderVal == "" || time.Since(ap.streamRenderAt) >= 60*time.Millisecond) {
+				rendered := ap.renderStreamMarkdown(streamText, cw, blockyModel)
+				ap.streamRenderVal = rendered
+				ap.streamRenderKey = cacheKey
+				ap.streamRenderAt = time.Now()
+			}
+			transcript += "\n" + ap.streamRenderVal
+		} else if blockyModel {
+			lines := wrapPlainLines(ap.streamBuf.String(), components.BlockInnerWidth(cw))
+			transcript += "\n" + components.RenderBlockyBlock(ap.theme, cw, ap.theme.Border, "model", lines)
+		} else {
+			transcript += "\n" + ap.streamBuf.String()
 		}
 	}
 
@@ -1130,6 +1254,9 @@ func (ap *app) draw() {
 	}
 
 	curRow, curCol := 0, 2
+	if pm, ok := ap.activeQuick.(*components.PlanQuickMenu); ok {
+		pm.SpinFrame = ap.spinFrame
+	}
 	if ap.running {
 		if ap.toolVerbosity() != "simplified" {
 			label := ap.statusMsg
@@ -1438,6 +1565,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		ap.escHint = false
 		if ap.ctrlCHint && time.Since(ap.ctrlCAt) < hintWindow {
 			if ap.runCancel != nil {
+				ap.userCancelled = true
 				ap.runCancel()
 			}
 			return true
@@ -1551,6 +1679,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 			if ap.escHint && time.Since(ap.escAt) < hintWindow {
 				ap.escHint = false
 				if ap.runCancel != nil {
+					ap.userCancelled = true
 					ap.runCancel()
 				}
 			} else {
@@ -1672,6 +1801,7 @@ func (ap *app) handleKey(e *tcell.EventKey, agentEvents chan<- agentEvMsg, agent
 		ap.appendTranscript(ap.formatUserBlock(val))
 		ap.running = true
 		ap.runErrShown = false
+		ap.userCancelled = false
 		ap.toolCount = 0
 		ap.statusMsg = ""
 		ap.toolStart = time.Time{}
@@ -1816,6 +1946,9 @@ func (ap *app) handleSlash(cmd string, agentEvents chan<- agentEvMsg, agentDone 
 		}
 		ap.recompose()
 		ap.sv.Screen.Sync()
+	case "/tasks":
+		ap.openPlanQuickMenu()
+		return false
 	case "/terminal":
 		if len(ap.termList) == 0 {
 			ap.spawnTerminal()
@@ -3437,6 +3570,7 @@ func (ap *app) startCompaction(agentEvents chan<- agentEvMsg, agentDone chan<- e
 		// the usual agentEvents/agentDone plumbing.
 		ap.running = true
 		ap.runErrShown = false
+		ap.userCancelled = false
 		ap.statusMsg = "compacting"
 		ap.streamBuf.Reset()
 		ctx, cancel := context.WithCancel(ap.ctx)
@@ -3723,6 +3857,10 @@ func (ap *app) replaySession(sess *agent.Session) {
 	}
 	compactionShown := sess.Compaction == nil
 	compactionW, _ := ap.sv.Screen.Size()
+	if sess.Plan != nil && len(sess.Plan.Steps) > 0 {
+		ap.activePlan = sess.Plan
+		ap.appendTranscript(ap.formatPlanCreated(sess.Plan))
+	}
 	for i, m := range sess.Messages {
 		if !compactionShown && i >= sess.Compaction.FromIndex {
 			ap.appendTranscript(ap.compactionBlockString(sess.Compaction.Summary, compactionW, true) + "\n\n")
@@ -3731,6 +3869,9 @@ func (ap *app) replaySession(sess *agent.Session) {
 		switch m.Role {
 		case llm.RoleUser:
 			if strings.HasPrefix(strings.TrimSpace(m.Content), "<system ") {
+				if line := ap.formatWakeNotification(m.Content); line != "" {
+					ap.appendTranscript(line)
+				}
 				continue
 			}
 			ap.appendTranscript(ap.formatUserBlock(m.Content))
@@ -4304,10 +4445,411 @@ func (ap *app) appendTurnFooter() {
 	ap.appendTranscript(fmt.Sprintf("  %s%s%s\n\n", ap.theme.Dim, strings.Join(segs, " · "), reset))
 }
 
+func (ap *app) renderStreamMarkdown(streamText string, cw int, blockyModel bool) string {
+	mw := ap.modelMarkdownWidth(cw)
+	// For large streaming responses, split at a safe paragraph boundary
+	// outside fenced code blocks so glamour only re-renders the active tail.
+	if len(streamText) > 2048 {
+		if splitIdx := safeMarkdownSplit(streamText); splitIdx > 0 {
+			prefix := streamText[:splitIdx]
+			tail := streamText[splitIdx+2:]
+			pKey := fmt.Sprintf("%#v|%d|%s", ap.theme, mw, prefix)
+			if ap.streamPrefixKey != pKey {
+				ap.streamPrefixRaw = prefix
+				ap.streamPrefixVal = ap.ui.MarkdownWidthThemed(prefix, mw, ap.theme)
+				ap.streamPrefixKey = pKey
+			}
+			tailRendered := ""
+			if strings.TrimSpace(tail) != "" {
+				tailRendered = ap.ui.MarkdownWidthThemed(tail, mw, ap.theme)
+			}
+			combined := ap.streamPrefixVal
+			if tailRendered != "" {
+				if combined != "" {
+					combined += "\n\n" + tailRendered
+				} else {
+					combined = tailRendered
+				}
+			}
+			if blockyModel {
+				return components.RenderBlockyBlock(ap.theme, cw, ap.theme.Border, "model", strings.Split(strings.TrimRight(combined, "\n"), "\n"))
+			}
+			return combined
+		}
+	}
+	rendered := ap.ui.MarkdownWidthThemed(streamText, mw, ap.theme)
+	if blockyModel {
+		rendered = components.RenderBlockyBlock(ap.theme, cw, ap.theme.Border, "model", strings.Split(strings.TrimRight(rendered, "\n"), "\n"))
+	}
+	return rendered
+}
+
+func safeMarkdownSplit(s string) int {
+	// Keep at most ~1500 bytes in the active tail when possible.
+	searchEnd := len(s) - 1024
+	if searchEnd <= 0 {
+		return -1
+	}
+	inFence := false
+	lastSafe := -1
+	pos := 0
+	for _, line := range strings.Split(s[:searchEnd], "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+		}
+		lineEnd := pos + len(line)
+		if !inFence && lineEnd+1 < len(s) && s[lineEnd] == '\n' && s[lineEnd+1] == '\n' {
+			lastSafe = lineEnd
+		}
+		pos = lineEnd + 1
+	}
+	return lastSafe
+}
+
+func (ap *app) formatPlanCreated(ps *agent.PlanState) string {
+	if ps == nil || len(ps.Steps) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("\n  %sPlanned%s\n", ap.theme.Bold, reset))
+	for _, s := range ps.Steps {
+		switch s.Status {
+		case agent.PlanStepDone:
+			sb.WriteString(fmt.Sprintf("    %s✓ \033[9m%s\033[29m%s\n", ap.theme.Dim, s.Title, reset))
+		case agent.PlanStepRunning:
+			sb.WriteString(fmt.Sprintf("    %s %s%s%s\n", ap.theme.Gradient(brailleFrames[0]), ap.theme.Bold, s.Title, reset))
+		default:
+			sb.WriteString(fmt.Sprintf("    %s○ %s%s\n", ap.theme.Dim, s.Title, reset))
+		}
+	}
+	sb.WriteByte('\n')
+	return sb.String()
+}
+
+func (ap *app) formatPlanStepDone(ps *agent.PlanState, stepIDStr string) string {
+	if ps == nil || len(ps.Steps) == 0 {
+		return ""
+	}
+	var doneStep *agent.PlanStep
+	for i := range ps.Steps {
+		if fmt.Sprintf("%d", ps.Steps[i].ID) == stepIDStr {
+			doneStep = &ps.Steps[i]
+			break
+		}
+	}
+	var sb strings.Builder
+	sb.WriteByte('\n')
+	if doneStep != nil {
+		sb.WriteString(fmt.Sprintf("  %s✓ \033[9m%s\033[29m%s\n", ap.theme.Dim, doneStep.Title, reset))
+		if doneStep.Info != "" {
+			sb.WriteString(fmt.Sprintf("    %s%s%s\n", ap.theme.Dim, doneStep.Info, reset))
+		}
+	}
+	if rs := ps.RunningStep(); rs != nil {
+		sb.WriteString(fmt.Sprintf("  %s %s%s%s\n", ap.theme.Gradient(brailleFrames[ap.spinFrame%len(brailleFrames)]), ap.theme.Bold, rs.Title, reset))
+	}
+	sb.WriteByte('\n')
+	return sb.String()
+}
+
+func planMenuSteps(ps *agent.PlanState) []components.PlanMenuStep {
+	if ps == nil {
+		return nil
+	}
+	out := make([]components.PlanMenuStep, 0, len(ps.Steps))
+	for _, s := range ps.Steps {
+		out = append(out, components.PlanMenuStep{
+			ID:     s.ID,
+			Title:  s.Title,
+			Status: string(s.Status),
+			Info:   s.Info,
+		})
+	}
+	return out
+}
+
+func (ap *app) syncPlanQuickMenu() {
+	pm, ok := ap.activeQuick.(*components.PlanQuickMenu)
+	if !ok || ap.activePlan == nil {
+		return
+	}
+	pm.Steps = planMenuSteps(ap.activePlan)
+	ap.lastDrawKey = ""
+}
+
+func (ap *app) fetchSchedulesAndTasks() ([]components.PlanScheduleItem, []components.PlanTaskItem) {
+	var scheds []agent.ScheduleInfo
+	var tasks []target.TaskInfo
+	if ap.remote != nil {
+		ctx, cancel := context.WithTimeout(ap.ctx, 2*time.Second)
+		if s, err := ap.remote.getSchedules(ctx, ap.sessionID); err == nil {
+			scheds = s
+		}
+		if t, err := ap.remote.getTasks(ctx); err == nil {
+			tasks = t
+		}
+		cancel()
+	} else if ap.opts.Agent != nil {
+		if sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID); sess != nil {
+			scheds = sess.Schedules().List()
+		}
+		for _, tgt := range ap.opts.Agent.Registry().Targets() {
+			if lt, ok := tgt.(*target.LocalTarget); ok && lt.Tasks() != nil {
+				tasks = append(tasks, lt.Tasks().List()...)
+			}
+		}
+	}
+	sItems := make([]components.PlanScheduleItem, 0, len(scheds))
+	for _, sc := range scheds {
+		sItems = append(sItems, components.PlanScheduleItem{
+			ID:             sc.ID,
+			Kind:           sc.Kind,
+			Prompt:         sc.Prompt,
+			Status:         sc.Status,
+			TimerCondition: sc.TimerCondition,
+			NextFireAt:     sc.NextFireAt,
+		})
+	}
+	tItems := make([]components.PlanTaskItem, 0, len(tasks))
+	for _, tk := range tasks {
+		elapsed := int(tk.ElapsedMs / 1000)
+		if tk.RunningForSec > 0 {
+			elapsed = int(tk.RunningForSec)
+		}
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		tItems = append(tItems, components.PlanTaskItem{
+			ID:         tk.TaskID,
+			Command:    tk.Command,
+			Status:     tk.Status,
+			ElapsedSec: elapsed,
+			Output:     tk.OutputTail,
+		})
+	}
+	return sItems, tItems
+}
+
+func (ap *app) refreshPlanQuickMenuData() {
+	pm, ok := ap.activeQuick.(*components.PlanQuickMenu)
+	if !ok {
+		return
+	}
+	sItems, tItems := ap.fetchSchedulesAndTasks()
+	pm.Schedules = sItems
+	pm.Tasks = tItems
+	ap.lastDrawKey = ""
+}
+
+func (ap *app) openPlanQuickMenu() {
+	ps := ap.activePlan
+	if ap.remote != nil {
+		ctx, cancel := context.WithTimeout(ap.ctx, 2*time.Second)
+		if fetched, err := ap.remote.getPlan(ctx, ap.sessionID); err == nil && fetched != nil && len(fetched.Steps) > 0 {
+			ps = fetched
+			ap.activePlan = fetched
+		}
+		cancel()
+	} else if ap.opts.Agent != nil {
+		if sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID); sess != nil && sess.Plan != nil {
+			ps = sess.Plan
+			ap.activePlan = sess.Plan
+		}
+	}
+	sItems, tItems := ap.fetchSchedulesAndTasks()
+	ap.activeQuick = &components.PlanQuickMenu{
+		Pos:       components.QuickMenuBelow,
+		Steps:     planMenuSteps(ps),
+		Schedules: sItems,
+		Tasks:     tItems,
+		SpinFrame: ap.spinFrame,
+		OnSelect: func(kind, id string) {
+			ap.activeQuick = nil
+			if kind == "task" {
+				ap.openTaskOutputPopup(id)
+			} else if kind == "schedule" {
+				ap.openSchedulePopup(id)
+			}
+			ap.lastDrawKey = ""
+		},
+		OnClose: func() {
+			ap.activeQuick = nil
+			ap.lastDrawKey = ""
+		},
+	}
+	ap.lastDrawKey = ""
+}
+
+func (ap *app) lookupTaskInfo(id string) (target.TaskInfo, bool) {
+	if ap.remote != nil {
+		ctx, cancel := context.WithTimeout(ap.ctx, 2*time.Second)
+		defer cancel()
+		tk, err := ap.remote.getTask(ctx, id)
+		return tk, err == nil
+	}
+	if ap.opts.Agent != nil {
+		for _, tgt := range ap.opts.Agent.Registry().Targets() {
+			if lt, ok := tgt.(*target.LocalTarget); ok && lt.Tasks() != nil {
+				if tk, err := lt.Tasks().Status(id, 30); err == nil {
+					return tk, true
+				}
+			}
+		}
+	}
+	return target.TaskInfo{}, false
+}
+
+func (ap *app) openTaskOutputPopup(id string) {
+	ap.activePopupTaskID = id
+	ap.refreshTaskOutputPopup()
+}
+
+func (ap *app) refreshTaskOutputPopup() {
+	tk, ok := ap.lookupTaskInfo(ap.activePopupTaskID)
+	if !ok {
+		return
+	}
+	elapsed := int(tk.ElapsedMs / 1000)
+	if tk.RunningForSec > 0 {
+		elapsed = int(tk.RunningForSec)
+	}
+	body := []string{
+		fmt.Sprintf("%sCommand:%s %s", ap.theme.Bold, reset, tk.Command),
+		fmt.Sprintf("%sStatus:%s %s (%ds)", ap.theme.Bold, reset, tk.Status, elapsed),
+		"",
+	}
+	outLines := strings.Split(strings.TrimRight(tk.OutputTail, "\n"), "\n")
+	if len(outLines) == 1 && outLines[0] == "" {
+		body = append(body, ap.theme.Dim+"(no output yet)"+reset)
+	} else {
+		if len(outLines) > 18 {
+			outLines = outLines[len(outLines)-18:]
+		}
+		body = append(body, outLines...)
+	}
+	var btns []components.PopupButton
+	if tk.Status == "running" {
+		btns = append(btns, components.PopupButton{Label: "Kill", Action: "kill"})
+	}
+	btns = append(btns, components.PopupButton{Label: "Close", Action: "close", Primary: true})
+	taskID := tk.TaskID
+	ap.activePopup = &components.PopupBubble{
+		Title:             "Terminal Task: " + taskID,
+		Body:              body,
+		Buttons:           btns,
+		Align:             components.AlignRight,
+		MaxWidth:          84,
+		DismissOnBackdrop: true,
+		OnAction: func(action string) {
+			ap.activePopupTaskID = ""
+			if action == "kill" {
+				if ap.remote != nil {
+					ctx, cancel := context.WithTimeout(ap.ctx, 2*time.Second)
+					_ = ap.remote.killTask(ctx, taskID)
+					cancel()
+				} else if ap.opts.Agent != nil {
+					for _, tgt := range ap.opts.Agent.Registry().Targets() {
+						if lt, ok := tgt.(*target.LocalTarget); ok && lt.Tasks() != nil {
+							_, _ = lt.Tasks().Kill(taskID)
+						}
+					}
+				}
+			}
+		},
+	}
+	ap.lastDrawKey = ""
+}
+
+func (ap *app) openSchedulePopup(id string) {
+	sItems, _ := ap.fetchSchedulesAndTasks()
+	for _, sc := range sItems {
+		if sc.ID != id {
+			continue
+		}
+		rem := sc.Status
+		if sc.Status == "active" && !sc.NextFireAt.IsZero() {
+			d := int(time.Until(sc.NextFireAt).Seconds())
+			if d < 0 {
+				d = 0
+			}
+			rem = fmt.Sprintf("active · %ds remaining", d)
+		}
+		body := []string{
+			fmt.Sprintf("%sKind:%s %s", ap.theme.Bold, reset, sc.Kind),
+			fmt.Sprintf("%sStatus:%s %s", ap.theme.Bold, reset, rem),
+			fmt.Sprintf("%sCondition:%s %s", ap.theme.Bold, reset, sc.TimerCondition),
+			"",
+			fmt.Sprintf("%sPrompt:%s %s", ap.theme.Bold, reset, sc.Prompt),
+		}
+		var btns []components.PopupButton
+		if sc.Status == "active" {
+			btns = append(btns, components.PopupButton{Label: "Cancel Schedule", Action: "cancel"})
+		}
+		btns = append(btns, components.PopupButton{Label: "Close", Action: "close", Primary: true})
+		schedID := sc.ID
+		ap.activePopup = &components.PopupBubble{
+			Title:             "Schedule: " + schedID,
+			Body:              body,
+			Buttons:           btns,
+			Align:             components.AlignRight,
+			MaxWidth:          76,
+			DismissOnBackdrop: true,
+			OnAction: func(action string) {
+				if action == "cancel" {
+					if ap.remote != nil {
+						ctx, cancel := context.WithTimeout(ap.ctx, 2*time.Second)
+						_ = ap.remote.cancelSchedule(ctx, ap.sessionID, schedID)
+						cancel()
+					} else if ap.opts.Agent != nil {
+						if sess := ap.opts.Agent.GetOrCreateSession(ap.sessionID); sess != nil {
+							sess.Schedules().Cancel(schedID)
+						}
+					}
+				}
+			},
+		}
+		ap.lastDrawKey = ""
+		return
+	}
+}
+
+func (ap *app) formatWakeNotification(note string) string {
+	if !strings.Contains(note, `<system type="schedule"`) {
+		return ""
+	}
+	// Extract the body between > and </system>.
+	body := note
+	if i := strings.Index(body, ">"); i >= 0 {
+		body = body[i+1:]
+	}
+	if j := strings.LastIndex(body, "</system>"); j >= 0 {
+		body = body[:j]
+	}
+	body = strings.Join(strings.Fields(strings.TrimSpace(body)), " ")
+	if len([]rune(body)) > 96 {
+		body = string([]rune(body)[:95]) + "…"
+	}
+	label := "Schedule fired"
+	if strings.Contains(note, `kind="timer"`) {
+		label = "Timer fired"
+	} else if strings.Contains(note, `kind="interval"`) {
+		label = "Interval tick"
+	} else if strings.Contains(note, `kind="cron"`) {
+		label = "Cron tick"
+	}
+	if body != "" {
+		return fmt.Sprintf("\n  %s· %s:%s %s%s%s\n", ap.theme.Accent, label, reset, ap.theme.Dim, body, reset)
+	}
+	return fmt.Sprintf("\n  %s· %s%s\n", ap.theme.Accent, label, reset)
+}
+
 func (ap *app) formatUserBlock(text string) string {
 	ap.lastModelText = ""
 	ap.turnThoughts = 0
 	ap.turnToolItems = nil
+	ap.workingItemExpanded = nil
+	ap.phaseSpinBase = ap.spinTick
 	if ap.theme.IsBlocky("user") {
 		w := ap.lastW
 		if w <= 0 {

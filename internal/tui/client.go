@@ -226,9 +226,15 @@ type remoteAPI struct {
 }
 
 func newRemoteAPI(serverURL string) *remoteAPI {
+	tr := netx.Transport()
+	if ht, ok := tr.(*http.Transport); ok {
+		cloned := ht.Clone()
+		cloned.ResponseHeaderTimeout = 0
+		tr = cloned
+	}
 	return &remoteAPI{
 		base:   strings.TrimRight(serverURL, "/"),
-		client: &http.Client{Transport: netx.Transport()},
+		client: &http.Client{Transport: tr},
 	}
 }
 
@@ -367,6 +373,50 @@ func (r *remoteAPI) chatStream(ctx context.Context, sessionID, message string, i
 		return reply, fmt.Errorf("%s", msg)
 	}
 	return reply, nil
+}
+
+func (r *remoteAPI) getPlan(ctx context.Context, sessionID string) (*agent.PlanState, error) {
+	var out agent.PlanState
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/plan?session_id="+url.QueryEscape(sessionID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *remoteAPI) getSchedules(ctx context.Context, sessionID string) ([]agent.ScheduleInfo, error) {
+	var out struct {
+		Schedules []agent.ScheduleInfo `json:"schedules"`
+	}
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/schedules?session_id="+url.QueryEscape(sessionID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Schedules, nil
+}
+
+func (r *remoteAPI) cancelSchedule(ctx context.Context, sessionID, id string) error {
+	return r.doJSON(ctx, http.MethodDelete, "/v1/schedules/"+url.PathEscape(id)+"?session_id="+url.QueryEscape(sessionID), nil, nil)
+}
+
+func (r *remoteAPI) getTask(ctx context.Context, id string) (target.TaskInfo, error) {
+	var out target.TaskInfo
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/tasks/"+url.PathEscape(id), nil, &out); err != nil {
+		return target.TaskInfo{}, err
+	}
+	return out, nil
+}
+
+func (r *remoteAPI) killTask(ctx context.Context, id string) error {
+	return r.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(id)+"/kill", nil, nil)
+}
+
+func (r *remoteAPI) drainWake(ctx context.Context, sessionID string) (string, error) {
+	var out struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := r.doJSON(ctx, http.MethodGet, "/v1/wake?session_id="+url.QueryEscape(sessionID), nil, &out); err != nil {
+		return "", err
+	}
+	return out.Prompt, nil
 }
 
 func (r *remoteAPI) listSessions(ctx context.Context) ([]*agent.Session, error) {

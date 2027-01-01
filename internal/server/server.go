@@ -3,9 +3,11 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"saki/internal/agent"
 	"saki/internal/config"
@@ -52,6 +54,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/tasks/{id}/kill", s.handleKillTask)
 	s.mux.HandleFunc("GET /v1/sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /v1/sessions/{id}", s.handleGetSession)
+	s.mux.HandleFunc("GET /v1/plan", s.handleGetPlan)
+	s.mux.HandleFunc("GET /v1/schedules", s.handleGetSchedules)
+	s.mux.HandleFunc("DELETE /v1/schedules/{id}", s.handleDeleteSchedule)
+	s.mux.HandleFunc("GET /v1/wake", s.handleDrainWake)
 	s.mux.HandleFunc("PATCH /v1/sessions/{id}", s.handleRenameSession)
 	s.mux.HandleFunc("DELETE /v1/sessions/{id}", s.handleDeleteSession)
 	s.mux.HandleFunc("GET /v1/files", s.handleFiles)
@@ -119,6 +125,60 @@ func (s *Server) handleTargets(w http.ResponseWriter, _ *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"targets": out})
+}
+
+func (s *Server) handleDrainWake(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if id == "" {
+		writeJSON(w, http.StatusOK, map[string]string{"prompt": ""})
+		return
+	}
+	sess := s.findSession(id)
+	if sess == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"prompt": ""})
+		return
+	}
+	note := sess.Notifications().DrainPrompt()
+	writeJSON(w, http.StatusOK, map[string]string{"prompt": note})
+}
+
+func (s *Server) handleGetSchedules(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if id == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"schedules": []agent.ScheduleInfo{}})
+		return
+	}
+	sess := s.findSession(id)
+	if sess == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"schedules": []agent.ScheduleInfo{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": sess.Schedules().List()})
+}
+
+func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
+	schedID := r.PathValue("id")
+	sessID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	sess := s.findSession(sessID)
+	if sess == nil || !sess.Schedules().Cancel(schedID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "schedule not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
+}
+
+func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if id == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"steps": []agent.PlanStep{}})
+		return
+	}
+	sess := s.findSession(id)
+	if sess == nil || sess.Plan == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"steps": []agent.PlanStep{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, sess.Plan)
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, _ *http.Request) {
@@ -283,10 +343,38 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
 		var sseMu sync.Mutex
+		sseMu.Lock()
+		_, _ = fmt.Fprint(w, ": connected\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		sseMu.Unlock()
 
-		_, _ = s.agent.RunWithImages(r.Context(), req.SessionID, req.Message, req.Images, func(ev agent.Event) {
+		keepaliveStop := make(chan struct{})
+		go func() {
+			t := time.NewTicker(15 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-keepaliveStop:
+					return
+				case <-r.Context().Done():
+					return
+				case <-t.C:
+					sseMu.Lock()
+					_, _ = fmt.Fprint(w, ": ping\n\n")
+					if flusher != nil {
+						flusher.Flush()
+					}
+					sseMu.Unlock()
+				}
+			}
+		}()
+
+		_, runErr := s.agent.RunWithImages(r.Context(), req.SessionID, req.Message, req.Images, func(ev agent.Event) {
 			b, err := json.Marshal(ev)
 			if err != nil {
 				return
@@ -298,6 +386,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			}
 			sseMu.Unlock()
 		})
+		close(keepaliveStop)
+		if runErr != nil {
+			log.Printf("chat run failed (session=%s): %v", req.SessionID, runErr)
+		}
 		return
 	}
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/chroma/v2"
 	cstyles "github.com/alecthomas/chroma/v2/styles"
@@ -44,16 +45,43 @@ func RenderMarkdownWidth(md string, width int) string {
 // The built-in "default" theme (Glamour "original") is the exception:
 // it renders with the untouched original glamour dark style.
 // LaTeX segments are pre-rendered to text before glamour sees them.
-func RenderMarkdownWidthThemed(md string, width int, t Theme) string {
-	md = RenderLaTeX(md)
-	if width < 0 {
-		width = 0
+var (
+	glamourMu    sync.Mutex
+	glamourCache = map[string]*glamour.TermRenderer{}
+)
+
+func cachedGlamourRenderer(width int, t Theme) (*glamour.TermRenderer, error) {
+	key := fmt.Sprintf("%s|%d|%s|%v|%v|%v", t.Name, width, t.Glamour, t.ModelTextColor(), t.GradFrom, t.GradTo)
+	glamourMu.Lock()
+	if r, ok := glamourCache[key]; ok {
+		glamourMu.Unlock()
+		return r, nil
 	}
+	glamourMu.Unlock()
+
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(glamourStyleForTheme(t)),
 		glamour.WithWordWrap(width),
 		glamour.WithColorProfile(termenv.TrueColor),
 	)
+	if err != nil {
+		return nil, err
+	}
+	glamourMu.Lock()
+	if len(glamourCache) > 32 {
+		glamourCache = map[string]*glamour.TermRenderer{}
+	}
+	glamourCache[key] = r
+	glamourMu.Unlock()
+	return r, nil
+}
+
+func RenderMarkdownWidthThemed(md string, width int, t Theme) string {
+	md = RenderLaTeX(md)
+	if width < 0 {
+		width = 0
+	}
+	r, err := cachedGlamourRenderer(width, t)
 	if err != nil {
 		return md
 	}

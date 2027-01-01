@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"strconv"
 	"strings"
 	"time"
 
@@ -617,6 +618,23 @@ func (ap *app) markerAtRow(y int) string {
 // toggleBlock flips one part's expand override (against its
 // effective state) and invalidates the assembled transcript.
 func (ap *app) toggleBlock(id string) {
+	if id == "working_live" {
+		ap.expanded = !ap.expanded
+		ap.lastDrawKey = ""
+		ap.tapMarker = ""
+		return
+	}
+	if strings.HasPrefix(id, "working_item_") {
+		if idx, err := strconv.Atoi(strings.TrimPrefix(id, "working_item_")); err == nil {
+			if ap.workingItemExpanded == nil {
+				ap.workingItemExpanded = map[int]bool{}
+			}
+			ap.workingItemExpanded[idx] = !ap.workingItemExpanded[idx]
+			ap.lastDrawKey = ""
+		}
+		ap.tapMarker = ""
+		return
+	}
 	p := ap.partByID[id]
 	if p == nil {
 		return

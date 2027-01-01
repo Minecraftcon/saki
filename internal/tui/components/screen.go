@@ -195,8 +195,11 @@ type ScreenView struct {
 	// line; reset on width/base-style change). A frame re-wraps only
 	// lines whose text changed — previously every frame re-parsed
 	// and re-wrapped the entire scrollback.
-	wrapCache    map[string][][]StyledCell
-	wrapCacheKey string
+	wrapCache      map[string][][]StyledCell
+	wrapCacheKey   string
+	lastWrapText   string
+	lastWrapRows   [][]StyledCell
+	lastWrapStarts []int
 	// lastRowLine maps each screen row of the most recent Render to
 	// the logical (unwrapped) transcript line index drawn there, or
 	// -1 for prompt/extra/blank rows. Used for tap hit-testing.
@@ -437,8 +440,13 @@ func (sv *ScreenView) wrapTranscript(text string, width int) ([][]StyledCell, []
 	if sv.wrapCache == nil || sv.wrapCacheKey != cacheKey {
 		sv.wrapCache = make(map[string][][]StyledCell)
 		sv.wrapCacheKey = cacheKey
+		sv.lastWrapText = ""
+		sv.lastWrapRows = nil
+		sv.lastWrapStarts = nil
+	} else if text == sv.lastWrapText && sv.lastWrapRows != nil {
+		return sv.lastWrapRows, sv.lastWrapStarts
 	}
-	const maxWrapTextBytes = 128 * 1024
+	const maxWrapTextBytes = 4 * 1024 * 1024
 	if len(text) > maxWrapTextBytes {
 		tail := text[len(text)-maxWrapTextBytes:]
 		if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
@@ -456,14 +464,17 @@ func (sv *ScreenView) wrapTranscript(text string, width int) ([][]StyledCell, []
 			continue
 		}
 		rows := wrapOneLine(ParseANSILine(raw, sv.BaseStyle), width)
-		if len(raw) <= 1024 {
-			if len(sv.wrapCache) > 1000 {
+		if len(raw) <= 2048 {
+			if len(sv.wrapCache) > 20000 {
 				sv.wrapCache = make(map[string][][]StyledCell)
 			}
 			sv.wrapCache[raw] = rows
 		}
 		out = append(out, rows...)
 	}
+	sv.lastWrapText = text
+	sv.lastWrapRows = out
+	sv.lastWrapStarts = starts
 	return out, starts
 }
 

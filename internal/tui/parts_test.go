@@ -164,11 +164,17 @@ func TestLiveReasoningPartLifecycle(t *testing.T) {
 }
 
 func TestNoteRunError(t *testing.T) {
-	ap := &app{theme: components.ThemeByName("default")}
+	ap := &app{theme: components.ThemeByName("default"), userCancelled: true}
 	ap.noteRunError(nil)
 	ap.noteRunError(contextCanceled())
 	if got := ap.partsString(80); got != "" {
-		t.Errorf("nil/canceled errors should stay silent, got %q", got)
+		t.Errorf("nil/user-canceled errors should stay silent, got %q", got)
+	}
+	ap.userCancelled = false
+	apUnexp := &app{theme: components.ThemeByName("default")}
+	apUnexp.noteRunError(contextCanceled())
+	if got := apUnexp.partsString(80); !strings.Contains(got, "context canceled") {
+		t.Errorf("unexpected cancel should surface, got %q", got)
 	}
 	ap.noteRunError(errBoom{})
 	got := ap.partsString(80)
@@ -240,5 +246,47 @@ func TestToolGroupBufferingAndExpand(t *testing.T) {
 	expanded := ap.partsString(80)
 	if !strings.Contains(expanded, "a.go") || !strings.Contains(expanded, "go test") {
 		t.Fatalf("expanded view missing individual tool details: %q", expanded)
+	}
+}
+
+func TestSimplifiedWorkingPhasesAndToggle(t *testing.T) {
+	ap := &app{
+		theme:        components.ThemeByName("default"),
+		settingsVals: map[string]any{"tools.verbosity": "Simplified", "markdown.enabled": false},
+		spinTick:     100,
+	}
+	ap.handleAgentEvent(agent.Event{Type: "reasoning_delta", Content: "thinking..."})
+	if !ap.reasoningActive || ap.liveReasoning != nil {
+		t.Fatalf("expected reasoningActive=true without liveReasoning in simplified mode")
+	}
+	ap.handleAgentEvent(agent.Event{Type: "reasoning", Content: "thinking..."})
+	ap.lastArgs = json.RawMessage(`{"command":"ls"}`)
+	ap.handleAgentEvent(agent.Event{
+		Type:       "tool_result",
+		ToolName:   "run_command",
+		ToolResult: "ok",
+	})
+	if ap.turnThoughts != 1 || len(ap.turnToolItems) != 1 {
+		t.Fatalf("expected 1 thought and 1 tool item, got %d thoughts, %d tools", ap.turnThoughts, len(ap.turnToolItems))
+	}
+
+	ap.toggleBlock("working_live")
+	if !ap.expanded {
+		t.Fatal("toggleBlock(working_live) did not expand")
+	}
+	ap.toggleBlock("working_item_0")
+	if !ap.workingItemExpanded[0] {
+		t.Fatal("toggleBlock(working_item_0) did not expand item 0")
+	}
+
+	// Mid-loop assistant message must finalize phase 1 and reset phase 2 counters/timer.
+	ap.spinTick = 220
+	ap.handleAgentEvent(agent.Event{Type: "assistant", Content: "Let me test it"})
+	if ap.turnThoughts != 0 || len(ap.turnToolItems) != 0 || ap.phaseSpinBase != 220 || ap.workingItemExpanded != nil {
+		t.Fatalf("mid-loop assistant did not reset phase: thoughts=%d tools=%d base=%d", ap.turnThoughts, len(ap.turnToolItems), ap.phaseSpinBase)
+	}
+	got := ap.partsString(80)
+	if !strings.Contains(got, "Ran 1 command") || !strings.Contains(got, "Let me test it") {
+		t.Fatalf("transcript missing finalized phase 1 or assistant text: %q", got)
 	}
 }

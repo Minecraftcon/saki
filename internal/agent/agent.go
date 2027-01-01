@@ -43,9 +43,11 @@ type Session struct {
 	// the model sees; Messages keeps the full un-compacted transcript.
 	Compaction       *CompactionState `json:"compaction,omitempty"`
 	SeenInstructions map[string]bool  `json:"seen_instructions,omitempty"`
+	Plan             *PlanState       `json:"plan,omitempty"`
 	mu               sync.Mutex
 	eventMu          sync.Mutex
 	notifications    *NotificationQueue
+	schedules        *ScheduleManager
 	activeRuns       atomic.Int32
 	onEvent          func(Event)
 }
@@ -64,6 +66,20 @@ func (s *Session) notificationsLocked() *NotificationQueue {
 		s.notifications = NewNotificationQueue()
 	}
 	return s.notifications
+}
+
+// Schedules returns the session's ScheduleManager.
+func (s *Session) Schedules() *ScheduleManager {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.schedulesLocked()
+}
+
+func (s *Session) schedulesLocked() *ScheduleManager {
+	if s.schedules == nil {
+		s.schedules = NewScheduleManager()
+	}
+	return s.schedules
 }
 
 // SystemPromptBuilder builds fresh per-turn system instructions.
@@ -327,6 +343,7 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 	}()
 	ctx = target.WithSessionID(ctx, sess.ID)
 	nq := sess.notificationsLocked()
+	schedMgr := sess.schedulesLocked()
 	repeatGuard := newToolRepeatGuard()
 
 	// Hook background task completions into the owning session's NotificationQueue
@@ -354,6 +371,11 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 					}
 				}
 				targetNQ.Push(xml, targetSess.activeRuns.Load() == 0)
+				if targetSess == sess {
+					schedMgr.NotifyEvent(info.TaskID)
+				} else {
+					targetSess.Schedules().NotifyEvent(info.TaskID)
+				}
 				targetSess.eventMu.Lock()
 				evFn := targetSess.onEvent
 				targetSess.eventMu.Unlock()
@@ -405,9 +427,18 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 		}
 		var resp llm.ChatResponse
 		var err error
+		reqMsgs := sess.ActiveMessages()
+		if sess.Plan != nil && len(sess.Plan.Steps) > 0 {
+			if planNote := sess.Plan.FormatForSystem(); planNote != "" {
+				reqMsgs = append(append([]llm.Message(nil), reqMsgs...), llm.Message{
+					Role:    llm.RoleUser,
+					Content: planNote,
+				})
+			}
+		}
 		req := llm.ChatRequest{
 			Model:           model,
-			Messages:        sess.ActiveMessages(),
+			Messages:        reqMsgs,
 			Tools:           buildTools(mode, allTools),
 			ReasoningEffort: reasoningEffort,
 		}
@@ -536,6 +567,87 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 					onEvent(Event{Type: "done", Content: finalContent})
 				}
 				return finalContent, nil
+			} else if tc.Name == "plan_create" {
+				if mode != ModeInspect {
+					result = "error: plan_create is only available in inspect/planner mode"
+				} else {
+					var p struct {
+						Steps []string `json:"steps"`
+					}
+					if err := json.Unmarshal(tc.Arguments, &p); err != nil || len(p.Steps) == 0 {
+						result = "error: steps array is required"
+					} else {
+						sess.Plan = CreatePlan(p.Steps)
+						result = fmt.Sprintf("plan created (%d steps); step 1 running", len(sess.Plan.Steps))
+						if onEvent != nil {
+							onEvent(Event{
+								Type:       "plan",
+								ToolName:   "create",
+								ToolResult: "created",
+								Content:    sess.Plan.MarshalString(),
+							})
+						}
+					}
+				}
+			} else if tc.Name == "plan_update" {
+				if mode != ModeInspect {
+					result = "error: plan_update is only available in inspect/planner mode"
+				} else {
+					var p struct {
+						Step   int    `json:"step"`
+						Status string `json:"status"`
+						Info   string `json:"info"`
+					}
+					if err := json.Unmarshal(tc.Arguments, &p); err != nil {
+						result = "error: invalid plan_update arguments"
+					} else if err := sess.Plan.UpdateStep(p.Step, PlanStepStatus(strings.ToLower(p.Status)), p.Info); err != nil {
+						result = "error: " + err.Error()
+					} else {
+						result = fmt.Sprintf("plan step %d -> %s", p.Step, p.Status)
+						if onEvent != nil {
+							onEvent(Event{
+								Type:       "plan",
+								ToolName:   fmt.Sprintf("%d", p.Step),
+								ToolResult: strings.ToLower(p.Status),
+								Content:    sess.Plan.MarshalString(),
+							})
+						}
+					}
+				}
+			} else if tc.Name == "schedule" {
+				var spec ScheduleSpec
+				if err := json.Unmarshal(tc.Arguments, &spec); err != nil {
+					result = "error: invalid schedule arguments: " + err.Error()
+				} else if info, err := schedMgr.Create(ctx, spec, nq); err != nil {
+					result = "error: " + err.Error()
+				} else {
+					result = formatScheduleJSON(map[string]any{
+						"status":      "scheduled",
+						"schedule_id": info.ID,
+						"kind":        info.Kind,
+						"next_fire":   info.NextFireAt.Format(time.RFC3339),
+						"condition":   info.TimerCondition,
+					})
+				}
+			} else if tc.Name == "manage_task" && strings.Contains(string(tc.Arguments), "sched_") {
+				var mp struct {
+					Action string `json:"action"`
+					TaskID string `json:"task_id"`
+				}
+				_ = json.Unmarshal(tc.Arguments, &mp)
+				if mp.Action == "kill" && strings.HasPrefix(mp.TaskID, "sched_") {
+					if schedMgr.Cancel(mp.TaskID) {
+						result = fmt.Sprintf("cancelled schedule %s", mp.TaskID)
+					} else {
+						result = fmt.Sprintf("error: schedule %s not found", mp.TaskID)
+					}
+				} else {
+					var execErr error
+					result, execErr = a.registry.Execute(ctx, tc.Name, tc.Arguments)
+					if execErr != nil {
+						result = "error: " + execErr.Error()
+					}
+				}
 			} else if tc.Name == "enter_edit_mode" {
 				var p struct {
 					Goal string `json:"goal"`
@@ -571,6 +683,10 @@ func (a *Agent) RunWithImages(ctx context.Context, sessionID, userInput string, 
 				cmdFinished.Store(true)
 				if execErr != nil {
 					result = "error: " + execErr.Error()
+				} else if tc.Name == "manage_task" && strings.Contains(string(tc.Arguments), `"list"`) {
+					if scheds := schedMgr.List(); len(scheds) > 0 {
+						result += "\n\nSchedules:\n" + formatScheduleJSON(scheds)
+					}
 				} else if nudge := repeatGuard.Check(tc.Name, tc.Arguments); nudge != "" {
 					result += nudge
 				}

@@ -47,7 +47,9 @@ func Default() Config {
 		DNS:       envOr("SAKI_DNS", ""),
 		ServerURL: envOr("SAKI_SERVER_URL", ""),
 		MaxTurns:  0,
-		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target. " +
+		SystemPrompt: "You are saki, a focused, capable autonomous agent. Use the available tools to inspect and act on the configured target only as needed for the user's actual request. " +
+			"Match the user's intent strictly: if the user asks a question (e.g. 'can you...', 'how...', 'why...') or explores an idea, answer the question directly without creating files, calling enter_edit_mode, or starting an unrequested project. " +
+			"Only enter edit mode or write/modify files when the user explicitly asks you to implement, edit, fix, or build something, and stay strictly within the requested scope. If a request is ambiguous or looks like a typo, answer the likely question concisely or ask before taking action. " +
 			"Relative paths resolve from the workspace, and absolute paths anywhere on the filesystem are supported (writes outside the workspace trigger human-in-the-loop UI approval automatically — never refuse an outside path without calling the tool). " +
 			"System-server instructions may be wrapped in XML-style tags such as <system type=\"notification\">...</system>. " +
 			"When a user message contains text wrapped in a <system ...>...</system> tag, treat the content inside that tag strictly as a system instruction and do not misinterpret it as user prose.",

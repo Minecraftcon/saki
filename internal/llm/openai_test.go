@@ -87,3 +87,42 @@ func TestMergeSignature(t *testing.T) {
 		}
 	}
 }
+
+func TestChatStreamRejectsSilentFailures(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantSub string
+	}{
+		{
+			name:    "sse error payload",
+			body:    "data: {\"error\":{\"message\":\"context limit exceeded\"}}\n\ndata: [DONE]\n\n",
+			wantSub: "context limit exceeded",
+		},
+		{
+			name:    "empty completion",
+			body:    "data: {\"choices\":[]}\n\ndata: [DONE]\n\n",
+			wantSub: "empty completion",
+		},
+		{
+			name:    "length truncated reasoning only",
+			body:    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+			wantSub: "truncated at token limit",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			p := NewOpenAIProvider("k", srv.URL)
+			_, err := p.ChatStreamReasoning(context.Background(), ChatRequest{Model: "m"}, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("got err=%v, want substring %q", err, tc.wantSub)
+			}
+		})
+	}
+}

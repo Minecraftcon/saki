@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"saki/internal/netx"
 )
@@ -38,12 +39,19 @@ func NewOpenAIProvider(apiKey, baseURL string) *OpenAIProvider {
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
 	}
+	client := netx.Client(0)
+	// Long-context prefill (60k-256k tokens) can take >60s before the
+	// provider emits HTTP headers or the first SSE chunk; extend
+	// ResponseHeaderTimeout so netx's 60s default doesn't abort runs.
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.ResponseHeaderTimeout = 5 * time.Minute
+		client.Transport = cloned
+	}
 	return &OpenAIProvider{
 		apiKey:  apiKey,
 		baseURL: strings.TrimRight(baseURL, "/"),
-		// No overall client timeout (streams can be long); netx still
-		// applies fail-fast dial/TLS timeouts when SAKI_INTERFACE is set.
-		client: netx.Client(0),
+		client:  client,
 	}
 }
 
@@ -125,15 +133,25 @@ type oaRequest struct {
 	ReasoningEffort string             `json:"reasoning_effort,omitempty"`
 }
 
+type oaError struct {
+	Message string `json:"message"`
+	Type    string `json:"type,omitempty"`
+	Code    any    `json:"code,omitempty"`
+}
+
 type oaResponse struct {
+	Error   *oaError `json:"error,omitempty"`
 	Choices []struct {
-		Message oaMessage `json:"message"`
+		Message      oaMessage `json:"message"`
+		FinishReason string    `json:"finish_reason,omitempty"`
 	} `json:"choices"`
 }
 
 type oaChunk struct {
+	Error   *oaError `json:"error,omitempty"`
 	Choices []struct {
-		Delta oaMessage `json:"delta"`
+		Delta        oaMessage `json:"delta"`
+		FinishReason string    `json:"finish_reason,omitempty"`
 	} `json:"choices"`
 }
 
@@ -260,6 +278,9 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
 		return ChatResponse{}, err
 	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return ChatResponse{}, fmt.Errorf("provider error: %s", parsed.Error.Message)
+	}
 	if len(parsed.Choices) == 0 {
 		return ChatResponse{}, errors.New("openai API returned no choices")
 	}
@@ -309,6 +330,8 @@ func (p *OpenAIProvider) ChatStreamReasoning(ctx context.Context, req ChatReques
 	}
 	acc := map[int]*tcAcc{}
 	maxIdx := -1
+	finishReason := ""
+	sawDone := false
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64<<10), 10<<20)
@@ -318,15 +341,25 @@ func (p *OpenAIProvider) ChatStreamReasoning(ctx context.Context, req ChatReques
 			continue
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
+		if data == "" {
+			continue
+		}
+		if data == "[DONE]" {
+			sawDone = true
 			continue
 		}
 		var chunk oaChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
 		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			return ChatResponse{}, fmt.Errorf("provider stream error: %s", chunk.Error.Message)
+		}
 		if len(chunk.Choices) == 0 {
 			continue
+		}
+		if chunk.Choices[0].FinishReason != "" {
+			finishReason = chunk.Choices[0].FinishReason
 		}
 		d := chunk.Choices[0].Delta
 		if d.ReasoningContent != "" {
@@ -375,6 +408,12 @@ func (p *OpenAIProvider) ChatStreamReasoning(ctx context.Context, req ChatReques
 				ThoughtSignature: a.signature,
 			})
 		}
+	}
+	if out.Content == "" && out.Reasoning == "" && len(out.ToolCalls) == 0 {
+		return ChatResponse{}, fmt.Errorf("empty completion from provider (saw_done=%t, finish_reason=%q)", sawDone, finishReason)
+	}
+	if finishReason == "length" && out.Content == "" && len(out.ToolCalls) == 0 {
+		return ChatResponse{}, fmt.Errorf("provider output truncated at token limit before emitting content or tool calls (finish_reason=length)")
 	}
 	return ChatResponse{Message: out}, nil
 }
