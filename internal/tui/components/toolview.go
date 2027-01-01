@@ -11,7 +11,7 @@ type toolviewModule struct{}
 func (toolviewModule) Name() string { return "toolview" }
 func (toolviewModule) Settings() []SettingItem {
 	return []SettingItem{
-		{Key: "tools.verbose", Label: "Verbose tool calls", Category: "Tools", Kind: SettingBool, Default: false},
+		{Key: "tools.verbosity", Label: "Toolcall verbosity", Category: "Tools", Kind: SettingSelect, Options: []string{"Exact", "Verbose", "Simplified"}, Default: "Exact"},
 	}
 }
 

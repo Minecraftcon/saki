@@ -412,6 +412,42 @@ func (ap *app) appendToolGroupItem(name string, args json.RawMessage, result str
 	return true
 }
 
+func formatSimplifiedTurnSummary(thoughts int, items []toolGroupItem) string {
+	var reads, writes, edits, runs, others int
+	for _, it := range items {
+		switch it.name {
+		case "read_file":
+			reads++
+		case "write_file":
+			writes++
+		case "multi_replace_in_file":
+			edits++
+		case "run_command":
+			runs++
+		default:
+			others++
+		}
+	}
+	var out []string
+	add := func(n int, singular, plural string) {
+		if n <= 0 {
+			return
+		}
+		if n == 1 {
+			out = append(out, fmt.Sprintf("1 %s", singular))
+		} else {
+			out = append(out, fmt.Sprintf("%d %s", n, plural))
+		}
+	}
+	add(thoughts, "Thought", "Thoughts")
+	add(reads, "Read", "Reads")
+	add(writes, "Write", "Writes")
+	add(edits, "Edit", "Edits")
+	add(runs, "Command", "Commands")
+	add(others, "Tool", "Tools")
+	return strings.Join(out, ", ")
+}
+
 func formatToolGroupSummary(items []toolGroupItem) string {
 	var reads, writes, runs, lists, greps, webs, others int
 	for _, it := range items {

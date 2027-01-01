@@ -210,6 +210,8 @@ type app struct {
 	streamRenderKey string
 	streamRenderVal string
 	lastModelText   string
+	turnThoughts    int
+	turnToolItems   []toolGroupItem
 	// Async backend operations (model fetching): running off-loop,
 	// Esc-cancellable via fetchCancel, generation-guarded.
 	asyncCh     chan asyncResult
@@ -343,7 +345,9 @@ func Run(ctx context.Context, opts Options) error {
 
 	ui := components.NewManager()
 	settingsVals := components.LoadSettings()
-	if v, ok := settingsVals["tools.verbose"].(bool); ok {
+	if v, ok := settingsVals["tools.verbosity"].(string); ok && v != "" {
+		opts.Verbose = strings.EqualFold(v, "Verbose")
+	} else if v, ok := settingsVals["tools.verbose"].(bool); ok {
 		opts.Verbose = v
 	}
 	activeTheme := components.ThemeByName("default")
@@ -539,6 +543,9 @@ func Run(ctx context.Context, opts Options) error {
 			ap.runErrShown = false
 			ap.running = false
 			ap.runCancel = nil
+			if runErr == nil {
+				ap.appendTurnFooter()
+			}
 			if ap.remote != nil {
 				// Refresh the settled daemon session after every run so
 				// token usage and replay stay current (keep existing
@@ -763,7 +770,8 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 			ap.appendLiveReasoningDelta(ev.Content)
 		}
 	case "reasoning":
-		if !ap.reasoningShown() {
+		ap.turnThoughts++
+		if ap.toolVerbosity() == "simplified" || !ap.reasoningShown() {
 			ap.finalizeLiveReasoning(ev.Content)
 			ap.reasoningActive = false
 			ap.reasoningBuf.Reset()
@@ -866,16 +874,25 @@ func (ap *app) handleAgentEvent(ev agent.Event) {
 			}
 		}
 		// Buffer consecutive tool results into a live collapsible summary
-		// group (click/tap to expand); verbose mode shows each call inline.
-		if ap.opts.Verbose {
+		// group (click/tap to expand); verbose mode shows each call inline;
+		// simplified mode summarizes the whole turn at turn end.
+		switch ap.toolVerbosity() {
+		case "verbose":
 			if !ap.appendToolBlock(ev.ToolName, args, ev.ToolResult) {
 				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+				ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, true, ap.expanded, ap.theme, w))
 			}
-		} else if !ap.appendToolGroupItem(ev.ToolName, args, ev.ToolResult) {
-			if !ap.appendToolBlock(ev.ToolName, args, ev.ToolResult) {
-				w, _ := ap.sv.Screen.Size()
-				ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+		case "simplified":
+			if ev.ToolName != "set_session_name" && ev.ToolName != "finish_response" && ev.ToolName != "enter_edit_mode" {
+				ap.turnToolItems = append(ap.turnToolItems, toolGroupItem{name: ev.ToolName, args: args, result: ev.ToolResult})
+				ap.appendToolGroupItem(ev.ToolName, args, ev.ToolResult)
+			}
+		default:
+			if !ap.appendToolGroupItem(ev.ToolName, args, ev.ToolResult) {
+				if !ap.appendToolBlock(ev.ToolName, args, ev.ToolResult) {
+					w, _ := ap.sv.Screen.Size()
+					ap.appendTranscript(components.FormatToolResultView(ev.ToolName, args, ev.ToolResult, ap.opts.Verbose, ap.expanded, ap.theme, w))
+				}
 			}
 		}
 		if last := ap.lastPart(); last != nil && last.kind == partToolGroup {
@@ -1080,7 +1097,27 @@ func (ap *app) draw() {
 
 	curRow, curCol := 0, 2
 	if ap.running {
-		label := ap.statusMsg
+		if ap.toolVerbosity() == "simplified" {
+			secs := ap.spinTick / 20
+			arrow := ">"
+			if ap.expanded {
+				arrow = "v"
+			}
+			label := shimmerText(ap.theme, fmt.Sprintf("Working %ds %s", secs, arrow), ap.spinFrame)
+			if ap.spinnerEnabled() {
+				addExtra(fmt.Sprintf("%s %s", ap.theme.Gradient(brailleFrames[ap.spinFrame%len(brailleFrames)]), label))
+			} else {
+				addExtra(label)
+			}
+			if ap.expanded {
+				for _, it := range ap.turnToolItems {
+					addExtra(fmt.Sprintf("  %s· %s%s", ap.theme.Dim, it.name, reset))
+				}
+			} else if summary := formatSimplifiedTurnSummary(ap.turnThoughts, ap.turnToolItems); summary != "" {
+				addExtra(fmt.Sprintf("  %s└─ %s%s", ap.theme.Dim, summary, reset))
+			}
+		} else {
+			label := ap.statusMsg
 		if label == "" {
 			if ap.activeGoal != "" {
 				label = ap.activeGoal
@@ -1107,6 +1144,7 @@ func (ap *app) draw() {
 			promptRows = [][]components.StyledCell{
 				components.ParseANSILine(ap.theme.Dim+label+reset, ap.sv.BaseStyle),
 			}
+		}
 		}
 		if ap.ctrlCHint {
 			addExtra(fmt.Sprintf("%s(Ctrl + C to exit)%s", dim, reset))
@@ -3682,12 +3720,12 @@ func (ap *app) replaySession(sess *agent.Session) {
 			}
 			ap.appendTranscript(ap.formatUserBlock(m.Content))
 		case llm.RoleAssistant:
+			simplified := ap.toolVerbosity() == "simplified"
 			if m.Reasoning != "" {
-				ap.appendReasoningBlock(m.Reasoning, 0)
-			}
-			if m.Content != "" {
-				w, _ := ap.sv.Screen.Size()
-				ap.appendModelText(ap.ui.MarkdownWidthThemed(m.Content, ap.modelMarkdownWidth(w), ap.theme))
+				ap.turnThoughts++
+				if !simplified {
+					ap.appendReasoningBlock(m.Reasoning, 0)
+				}
 			}
 			for _, tc := range m.ToolCalls {
 				if tc.Name == "finish_response" && m.Content == "" {
@@ -3695,8 +3733,21 @@ func (ap *app) replaySession(sess *agent.Session) {
 						Text string `json:"text"`
 					}
 					if err := json.Unmarshal(tc.Arguments, &p); err == nil && p.Text != "" {
+						if simplified && (ap.turnThoughts > 0 || len(ap.turnToolItems) > 0) {
+							if summary := formatSimplifiedTurnSummary(ap.turnThoughts, ap.turnToolItems); summary != "" {
+								ap.appendTranscript(fmt.Sprintf("\n  %sWorked >%s\n    %s└─ %s%s\n", ap.theme.Dim, reset, ap.theme.Dim, summary, reset))
+							}
+							ap.turnThoughts = 0
+							ap.turnToolItems = nil
+						}
 						w, _ := ap.sv.Screen.Size()
 						ap.appendModelText(ap.ui.MarkdownWidthThemed(p.Text, ap.modelMarkdownWidth(w), ap.theme))
+					}
+					continue
+				}
+				if simplified {
+					if tc.Name != "set_session_name" && tc.Name != "finish_response" && tc.Name != "enter_edit_mode" {
+						ap.appendToolGroupItem(tc.Name, tc.Arguments, toolResults[tc.ID])
 					}
 					continue
 				}
@@ -3708,12 +3759,28 @@ func (ap *app) replaySession(sess *agent.Session) {
 					ap.appendTranscript(components.FormatToolResultView(tc.Name, tc.Arguments, toolResults[tc.ID], ap.opts.Verbose, ap.expanded, ap.theme, w))
 				}
 			}
+			if m.Content != "" {
+				if simplified && len(m.ToolCalls) == 0 && (ap.turnThoughts > 0 || len(ap.turnToolItems) > 0) {
+					if summary := formatSimplifiedTurnSummary(ap.turnThoughts, ap.turnToolItems); summary != "" {
+						ap.appendTranscript(fmt.Sprintf("\n  %sWorked >%s\n    %s└─ %s%s\n", ap.theme.Dim, reset, ap.theme.Dim, summary, reset))
+					}
+					ap.turnThoughts = 0
+					ap.turnToolItems = nil
+				}
+				w, _ := ap.sv.Screen.Size()
+				ap.appendModelText(ap.ui.MarkdownWidthThemed(m.Content, ap.modelMarkdownWidth(w), ap.theme))
+			}
 		}
+	}
+	if len(sess.Messages) > 1 {
+		ap.appendTurnFooter()
 	}
 }
 
 func (ap *app) applySettings() {
-	if v, ok := ap.settingsVals["tools.verbose"].(bool); ok {
+	if v, ok := ap.settingsVals["tools.verbosity"].(string); ok && v != "" {
+		ap.opts.Verbose = strings.EqualFold(v, "Verbose")
+	} else if v, ok := ap.settingsVals["tools.verbose"].(bool); ok {
 		ap.opts.Verbose = v
 	}
 	if name, ok := ap.settingsVals["appearance.theme"].(string); ok && name != "" {
@@ -4155,8 +4222,77 @@ func (ap *app) formatReasoningBlock(text string, secs int, expanded bool, width 
 	return sb.String()
 }
 
+func shimmerText(t components.Theme, text string, tick int) string {
+	rs := []rune(text)
+	if len(rs) == 0 {
+		return ""
+	}
+	pos := tick % (len(rs) + 6)
+	var sb strings.Builder
+	for i, r := range rs {
+		d := i - pos
+		if d < 0 {
+			d = -d
+		}
+		switch {
+		case d == 0:
+			sb.WriteString(t.Bold)
+			sb.WriteRune(r)
+			sb.WriteString(reset)
+		case d == 1:
+			sb.WriteString(t.Accent)
+			sb.WriteRune(r)
+			sb.WriteString(reset)
+		default:
+			sb.WriteString(t.Dim)
+			sb.WriteRune(r)
+			sb.WriteString(reset)
+		}
+	}
+	return sb.String()
+}
+
+func (ap *app) toolVerbosity() string {
+	if ap.opts.Verbose {
+		return "verbose"
+	}
+	if v, ok := ap.settingsVals["tools.verbosity"].(string); ok && v != "" {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "verbose":
+			return "verbose"
+		case "simplified":
+			return "simplified"
+		default:
+			return "exact"
+		}
+	}
+	return "exact"
+}
+
+func (ap *app) appendTurnFooter() {
+	used, limit, ratio := ap.contextUsage()
+	var segs []string
+	if limit > 0 {
+		segs = append(segs, fmt.Sprintf("Context Used: %s/%s (%.0f%%)", formatTokenCount(used), formatTokenCount(limit), ratio*100))
+	} else if used > 0 {
+		segs = append(segs, fmt.Sprintf("Context Used: %s", formatTokenCount(used)))
+	}
+	if m := ap.activeModelName(); m != "" {
+		segs = append(segs, m)
+	}
+	if ap.sessionID != "" {
+		segs = append(segs, ap.sessionID)
+	}
+	if len(segs) == 0 {
+		return
+	}
+	ap.appendTranscript(fmt.Sprintf("  %s%s%s\n\n", ap.theme.Dim, strings.Join(segs, " · "), reset))
+}
+
 func (ap *app) formatUserBlock(text string) string {
 	ap.lastModelText = ""
+	ap.turnThoughts = 0
+	ap.turnToolItems = nil
 	if ap.theme.IsBlocky("user") {
 		w := ap.lastW
 		if w <= 0 {
